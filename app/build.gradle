@@ -21,8 +21,8 @@ android {
         applicationId "com.duoshield.app"
         minSdk 26
         targetSdk 34
-        versionCode 5
-        versionName "1.4"
+        versionCode 6
+        versionName "1.5"
         testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
 
         // Keep DuoShield's supported app-language resources while still stripping the many
