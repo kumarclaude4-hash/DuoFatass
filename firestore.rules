@@ -292,7 +292,7 @@ service cloud.firestore {
                     && accountNotLocked(request.auth.uid)
                     && request.auth.uid in resource.data.members
                     && request.resource.data.createdBy == resource.data.createdBy
-                    && request.resource.data.createdAt == resource.data.createdAt
+                    && !('createdAt' in request.resource.data.diff(resource.data).affectedKeys())
                     && (
                       (request.auth.uid == resource.data.createdBy
                        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(

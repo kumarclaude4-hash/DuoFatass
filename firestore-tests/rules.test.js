@@ -671,8 +671,11 @@ describe('/groups/{groupId}', () => {
     );
   });
 
-  test('member can update the group', async () => {
+  test('non-creator member can nudge lastActivity but cannot rename the group', async () => {
     await assertSucceeds(
+      asUser('bob').doc(`groups/${GROUP_ID}`).update({ lastActivity: 123456 })
+    );
+    await assertFails(
       asUser('bob').doc(`groups/${GROUP_ID}`).update({ name: 'Renamed' })
     );
   });
@@ -683,9 +686,9 @@ describe('/groups/{groupId}', () => {
     );
   });
 
-  test('member can update other fields as long as createdBy is unchanged', async () => {
+  test('creator can rename the group as long as createdBy is unchanged', async () => {
     await assertSucceeds(
-      asUser('bob').doc(`groups/${GROUP_ID}`).update({
+      asUser('alice').doc(`groups/${GROUP_ID}`).update({
         name: 'Renamed Again',
         createdBy: 'alice',
       })
