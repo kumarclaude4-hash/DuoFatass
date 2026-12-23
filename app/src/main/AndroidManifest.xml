@@ -223,6 +223,11 @@
             android:theme="@style/Theme.DuoShield.FullScreen" />
 
         <activity
+            android:name=".MediaGalleryActivity"
+            android:exported="false"
+            android:theme="@style/Theme.DuoShield.FullScreen" />
+
+        <activity
             android:name=".MediaSendPreviewActivity"
             android:exported="false"
             android:theme="@style/Theme.DuoShield.FullScreen"

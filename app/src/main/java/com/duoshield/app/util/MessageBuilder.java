@@ -94,10 +94,16 @@ public class MessageBuilder {
                 doc.put("isEncrypted", true);
                 doc.put("expiresAt",   expiresAt);
                 if (replyToId != null) {
-                    doc.put("replyToId",    replyToId);
-                    doc.put("replyPreview", replyPreview != null ? replyPreview : "");
+                    doc.put("replyToId", replyToId);
                 }
                 if (forwarded) doc.put("forwarded", true);
+
+                AppDatabase.getInstance(ctx).outboxDao().insert(
+                        new com.duoshield.app.models.OutboxMessage(
+                                msgId, convId, partnerUid, myUid,
+                                r.ciphertextB64, r.sigType, "text",
+                                replyToId, null, expiresAt, now));
+                MessageOutboxWorker.enqueue(ctx);
 
                 FirebaseCostGuard guard = FirebaseCostGuard.getInstance(ctx);
                 if (!guard.reserveWrite(1)) {
@@ -109,7 +115,10 @@ public class MessageBuilder {
                     .collection("messages").document(msgId)
                     .set(doc)
                     .addOnSuccessListener(v -> {
-                        AppDatabase.getInstance(ctx).messageDao().updateStatus(msgId, "sent");
+                        SharedExecutors.executeSerial(ctx, () -> {
+                            AppDatabase.getInstance(ctx).outboxDao().delete(msgId);
+                            AppDatabase.getInstance(ctx).messageDao().updateStatus(msgId, "sent");
+                        });
                         ConversationMetaUpdater.update(ctx, convId, myUid, partnerUid,
                             previewFor(text));
                         if (guard.reserveWrite(1)) {
@@ -120,7 +129,9 @@ public class MessageBuilder {
                     })
                     .addOnFailureListener(e -> {
                         Log.e(TAG, "sendTextMessage: Firestore set failed for msgId=" + com.duoshield.app.util.LogRedact.metadata(msgId) + " (" + com.duoshield.app.util.LogRedact.error(e) + ")");
-                        AppDatabase.getInstance(ctx).messageDao().updateStatus(msgId, "failed");
+                        SharedExecutors.executeSerial(ctx, () ->
+                            AppDatabase.getInstance(ctx).messageDao().updateStatus(msgId, "failed"));
+                        MessageOutboxWorker.enqueue(ctx);
                     });
 
             } catch (Exception e) {
@@ -149,46 +160,75 @@ public class MessageBuilder {
                                         String partnerUid, String storagePath,
                                         String mediaType, String mediaKey,
                                         boolean forwarded) {
+        sendMediaMessage(ctx, convId, myUid, partnerUid, storagePath, mediaType, mediaKey, null, false, forwarded);
+    }
+
+    public static void sendMediaMessage(Context ctx, String convId, String myUid,
+                                        String partnerUid, String storagePath,
+                                        String mediaType, String mediaKey,
+                                        String caption, boolean chunked,
+                                        boolean forwarded) {
         if (storagePath == null || storagePath.isEmpty()) {
             Log.w(TAG, "sendMediaMessage: storagePath is null — message NOT sent.");
             return;
         }
+        if (!SignalKeyManager.isInitialized(ctx)) {
+            Log.w(TAG, "sendMediaMessage: Signal keys not initialised — message NOT sent.");
+            return;
+        }
 
         SharedExecutors.executeSerial(ctx, () -> {
+            final SignalCipherHelper.EncryptResult sealed;
+            try {
+                String envelope = com.duoshield.app.crypto.SealedMediaEnvelope.encode(mediaKey, caption, null);
+                sealed = SignalCipherHelper.encrypt(ctx, partnerUid, envelope);
+            } catch (Exception e) {
+                Log.e(TAG, "sendMediaMessage: Signal seal failed (" + com.duoshield.app.util.LogRedact.error(e) + ")");
+                return;
+            }
+
             String msgId  = UUID.randomUUID().toString();
             long   now    = System.currentTimeMillis();
 
             SharedPreferences prefs =
                     ctx.getSharedPreferences("duoshield_prefs", Context.MODE_PRIVATE);
-            // F26 fix: read per-conversation disappear_ms pref
             long disappearMs = prefs.getLong("disappear_ms_" + convId, 0);
             long expiresAt   = disappearMs > 0 ? now + disappearMs : 0;
 
-            // ── Local Room insert ──────────────────────────────────────────
             Message local = new Message(msgId, convId, myUid, "", now, false,
                     storagePath, mediaType);
             local.setStatus("pending");
             local.setExpiresAt(expiresAt);
             if (mediaKey != null) local.setMediaKey(mediaKey);
+            if (caption != null && !caption.isEmpty()) local.setCaption(caption);
+            local.setChunked(chunked);
             local.forwarded = forwarded;
             AppDatabase.getInstance(ctx).messageDao().insert(local);
             BackupManager.backup(ctx, local);
 
-            // ── Firestore doc ──────────────────────────────────────────────
             Map<String, Object> doc = new HashMap<>();
             doc.put("id",          msgId);
             doc.put("conversationId", convId);
             doc.put("sender",      myUid);
-            doc.put("text",        "");
+            doc.put("text",        sealed.ciphertextB64);
+            doc.put("sigType",     sealed.sigType);
             doc.put("path",        storagePath);
             doc.put("mediaType",   mediaType);
             doc.put("type",        mediaType);
-            doc.put("isEncrypted", mediaKey != null);
-            if (mediaKey != null) doc.put("mediaKey", mediaKey);
+            doc.put("isEncrypted", true);
+            if (chunked) doc.put("chunked", true);
             doc.put("expiresAt",   expiresAt);
             doc.put("timestamp",   FieldValue.serverTimestamp());
             doc.put("status",      "sent");
             if (forwarded) doc.put("forwarded", true);
+
+            com.duoshield.app.models.OutboxMessage queued = new com.duoshield.app.models.OutboxMessage(
+                    msgId, convId, partnerUid, myUid,
+                    sealed.ciphertextB64, sealed.sigType, mediaType,
+                    null, null, expiresAt, now);
+            queued.setMediaMetadata(storagePath, null, null, null, chunked);
+            AppDatabase.getInstance(ctx).outboxDao().insert(queued);
+            MessageOutboxWorker.enqueue(ctx);
 
             FirebaseCostGuard guard = FirebaseCostGuard.getInstance(ctx);
             if (!guard.reserveWrite(1)) {
@@ -200,19 +240,22 @@ public class MessageBuilder {
                 .collection("messages").document(msgId)
                 .set(doc)
                 .addOnSuccessListener(v -> {
-                    AppDatabase.getInstance(ctx).messageDao().updateStatus(msgId, "sent");
-                    String preview = "voice".equals(mediaType) ? "Sent a voice note 🎤"
-                            : "video".equals(mediaType) ? "Sent a video 🎬"
-                            : "Sent a photo 🖼";
-                    ConversationMetaUpdater.update(ctx, convId, myUid, partnerUid, preview);
+                    SharedExecutors.executeSerial(ctx, () -> {
+                        AppDatabase.getInstance(ctx).outboxDao().delete(msgId);
+                        AppDatabase.getInstance(ctx).messageDao().updateStatus(msgId, "sent");
+                    });
+                    ConversationMetaUpdater.update(ctx, convId, myUid, partnerUid, "Encrypted message");
                     if (guard.reserveWrite(1)) {
                         FirebaseFirestore.getInstance().collection("chats").document(convId)
-                            .update("lastActivity", FieldValue.serverTimestamp());
+                            .update("lastActivity", FieldValue.serverTimestamp(),
+                                    "acceptedBy", FieldValue.arrayUnion(myUid));
                     }
                 })
                 .addOnFailureListener(e -> {
                     Log.e(TAG, "sendMediaMessage: Firestore set failed for msgId=" + com.duoshield.app.util.LogRedact.metadata(msgId) + " (" + com.duoshield.app.util.LogRedact.error(e) + ")");
-                    AppDatabase.getInstance(ctx).messageDao().updateStatus(msgId, "failed");
+                    SharedExecutors.executeSerial(ctx, () ->
+                        AppDatabase.getInstance(ctx).messageDao().updateStatus(msgId, "failed"));
+                    MessageOutboxWorker.enqueue(ctx);
                 });
         });
     }

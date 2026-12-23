@@ -574,7 +574,7 @@ const MEDIA_OPS = new Set(["read", "write", "delete"]);
 
 // Must stay byte-identical to KEY_FORMAT in worker/src/index.js.
 const MEDIA_KEY_FORMAT =
-  /^(media|voice)\/[a-zA-Z0-9-]{16,80}\/[a-zA-Z0-9._-]{1,100}\.(jpg|mp4|m4a|3gp)$/;
+  /^(media|voice)\/[a-zA-Z0-9-]{16,80}\/[a-zA-Z0-9._-]{1,100}\.(jpg|mp4|m4a|3gp|bin)$/;
 
 /**
  * Every key shape the storage tier accepts: conversation media/voice, plus

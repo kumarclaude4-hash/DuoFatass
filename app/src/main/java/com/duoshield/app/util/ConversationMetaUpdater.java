@@ -16,8 +16,11 @@ public class ConversationMetaUpdater {
                               String recipientUid, String preview) {
         if (convId == null) return;
 
+        // Zero-plaintext metadata: never write decrypted message text or captions
+        // to Firestore chats/{id}. Real previews are resolved locally from the
+        // encrypted SQLCipher database in ConversationListActivity.
         Map<String, Object> data = new HashMap<>();
-        data.put("lastMessage", preview != null ? preview : "");
+        data.put("lastMessage", (preview != null && !preview.isEmpty()) ? "Encrypted message" : "");
         data.put("lastMessageTs", FieldValue.serverTimestamp());
         data.put("lastSenderId",  senderUid);
         if (recipientUid != null) {

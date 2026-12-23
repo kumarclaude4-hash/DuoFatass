@@ -373,6 +373,13 @@ public class ChatMediaActivity extends BaseActivity {
             launchMediaPreview(new java.util.ArrayList<>(uris), "video");
         });
 
+    /** Document picker (PDF, DOCX, ZIP, etc.) — streamed, E2EE, opaque .bin object key. */
+    private final ActivityResultLauncher<String[]> pickDocumentLauncher =
+        registerForActivityResult(new ActivityResultContracts.OpenDocument(), uri -> {
+            if (uri == null) return;
+            uploadDocument(uri);
+        });
+
     /** Camera still-capture — photo saved to a FileProvider URI, then sent through preview. */
     private final ActivityResultLauncher<Uri> takePictureLauncher =
         registerForActivityResult(new ActivityResultContracts.TakePicture(), success -> {
@@ -3042,6 +3049,13 @@ public class ChatMediaActivity extends BaseActivity {
             sheet.dismiss();
             launchCameraCapture();
         });
+        android.view.View docBtn = view.findViewById(R.id.mediaPickerDocument);
+        if (docBtn != null) {
+            docBtn.setOnClickListener(v -> {
+                sheet.dismiss();
+                pickDocumentLauncher.launch(new String[]{"*/*"});
+            });
+        }
         view.findViewById(R.id.mediaPickerContact).setOnClickListener(v -> {
             sheet.dismiss();
             sendContactCard();
@@ -3388,6 +3402,76 @@ public class ChatMediaActivity extends BaseActivity {
         }
     }
 
+    private void uploadDocument(Uri docUri) {
+        if (isFinishing() || isDestroyed() || docUri == null) return;
+        String oversize = MediaLimits.checkOversize(this, docUri, "Document");
+        if (oversize != null) {
+            Toast.makeText(this, oversize, Toast.LENGTH_LONG).show();
+            return;
+        }
+
+        String displayName = "Document";
+        long fileSize = MediaLimits.sizeOf(this, docUri);
+        try (android.database.Cursor c = getContentResolver().query(
+                docUri, new String[]{android.provider.OpenableColumns.DISPLAY_NAME},
+                null, null, null)) {
+            if (c != null && c.moveToFirst()) {
+                int idx = c.getColumnIndex(android.provider.OpenableColumns.DISPLAY_NAME);
+                if (idx >= 0 && !c.isNull(idx)) {
+                    String n = c.getString(idx);
+                    if (n != null && !n.trim().isEmpty()) displayName = n.trim();
+                }
+            }
+        } catch (Exception ignored) {}
+
+        String mime = getContentResolver().getType(docUri);
+        if (mime == null || mime.trim().isEmpty()) mime = "application/octet-stream";
+        final String safeMeta = displayName.replace("|", "_") + "|"
+                + mime.replace("|", "_") + "|"
+                + (fileSize > 0 ? MediaLimits.format(fileSize) : "Encrypted document");
+
+        runOnUiThread(() -> {
+            if (isFinishing() || isDestroyed()) return;
+            showUploadProgress(docUri, "file");
+            tvUploadPct.setText("Encrypting\u2026");
+        });
+
+        final String objectPath = "media/" + conversationId + "/" + UUID.randomUUID() + ".bin";
+        if (executor.isShutdown()) return;
+        executor.execute(() -> {
+            java.io.File encTmp = null;
+            try {
+                encTmp = java.io.File.createTempFile("doc_enc_", ".tmp", getCacheDir());
+                String mediaKey = B2StorageHelper.encryptUriToFile(getContentResolver(), docUri, encTmp);
+                runOnUiThread(() -> {
+                    if (!isFinishing() && !isDestroyed()) tvUploadPct.setText("0%");
+                });
+                String storagePath = B2StorageHelper.uploadFileFromDisk(
+                        encTmp, objectPath, "application/octet-stream",
+                        pct -> runOnUiThread(() -> {
+                            if (!isFinishing() && !isDestroyed()) tvUploadPct.setText(pct + "%");
+                        }));
+                runOnUiThread(() -> {
+                    if (!isFinishing() && !isDestroyed()) hideUploadContainer();
+                    sendMediaMessage(storagePath, "file", mediaKey, safeMeta, null, false);
+                });
+            } catch (Exception e) {
+                Log.e(TAG, "Document upload failed: " + com.duoshield.app.util.LogRedact.error(e));
+                final String errMsg = e.getMessage();
+                runOnUiThread(() -> {
+                    if (isFinishing() || isDestroyed()) return;
+                    hideUploadContainer();
+                    showB2ErrorDialog("Document upload failed.", errMsg);
+                });
+            } finally {
+                if (encTmp != null) {
+                    //noinspection ResultOfMethodCallIgnored
+                    encTmp.delete();
+                }
+            }
+        });
+    }
+
     private void uploadMedia(Uri fileUri, String mediaType) {
         uploadMediaWithRetry(fileUri, mediaType, 0);
     }
@@ -3473,18 +3557,24 @@ public class ChatMediaActivity extends BaseActivity {
                                     if (!isFinishing() && !isDestroyed()) tvUploadPct.setText(pct + "%");
                                 }));
                         final String finalMediaKey = mediaKey;
+                        final String captionToSend = pendingImageCaption;
+                        pendingImageCaption = null;
                         runOnUiThread(() -> {
-                            if (isFinishing() || isDestroyed()) return;
-                            hideUploadContainer();
+                            if (!isFinishing() && !isDestroyed()) hideUploadContainer();
                             // chunked = true: this is the branch that called
                             // encryptUriToChunkedFile above, so the flag and the bytes on the
                             // wire are decided in the same place and cannot drift apart.
-                            sendMediaMessage(storagePath, mediaType, finalMediaKey, null,
+                            sendMediaMessage(storagePath, mediaType, finalMediaKey, captionToSend,
                                     sealedThumb, true);
                         });
                     } finally {
                         //noinspection ResultOfMethodCallIgnored
                         encTmp.delete();
+                        if ("file".equals(fileUri.getScheme()) && fileUri.getPath() != null
+                                && fileUri.getPath().startsWith(getCacheDir().getAbsolutePath())) {
+                            //noinspection ResultOfMethodCallIgnored
+                            new File(fileUri.getPath()).delete();
+                        }
                     }
                 } else {
                     // ── In-memory path (images + small videos ≤ 50 MB) ───────────
@@ -3524,8 +3614,7 @@ public class ChatMediaActivity extends BaseActivity {
                     final String captionToSend = pendingImageCaption;
                     pendingImageCaption = null;
                     runOnUiThread(() -> {
-                        if (isFinishing() || isDestroyed()) return;
-                        hideUploadContainer();
+                        if (!isFinishing() && !isDestroyed()) hideUploadContainer();
                         // Caption goes in the same message bubble, not as a separate message
                         sendMediaMessage(storagePath, mediaType, mediaKey, captionToSend,
                                 sealedThumb, false);
@@ -3740,10 +3829,40 @@ public class ChatMediaActivity extends BaseActivity {
                 tmpH /= 2;
             }
 
+            // Read EXIF orientation before Bitmap.compress() strips EXIF headers,
+            // so portrait camera photos are baked upright instead of sideways.
+            int exifOrientation = android.media.ExifInterface.ORIENTATION_NORMAL;
+            try (java.io.ByteArrayInputStream exifIn = new java.io.ByteArrayInputStream(raw)) {
+                android.media.ExifInterface exif = new android.media.ExifInterface(exifIn);
+                exifOrientation = exif.getAttributeInt(
+                        android.media.ExifInterface.TAG_ORIENTATION,
+                        android.media.ExifInterface.ORIENTATION_NORMAL);
+            } catch (Exception ignored) {}
+
             android.graphics.BitmapFactory.Options opts = new android.graphics.BitmapFactory.Options();
             opts.inSampleSize = sampleSize;
             android.graphics.Bitmap bmp = android.graphics.BitmapFactory.decodeByteArray(raw, 0, raw.length, opts);
             if (bmp == null) return raw;
+
+            android.graphics.Matrix matrix = new android.graphics.Matrix();
+            switch (exifOrientation) {
+                case android.media.ExifInterface.ORIENTATION_ROTATE_90:  matrix.postRotate(90); break;
+                case android.media.ExifInterface.ORIENTATION_ROTATE_180: matrix.postRotate(180); break;
+                case android.media.ExifInterface.ORIENTATION_ROTATE_270: matrix.postRotate(270); break;
+                case android.media.ExifInterface.ORIENTATION_FLIP_HORIZONTAL: matrix.postScale(-1, 1); break;
+                case android.media.ExifInterface.ORIENTATION_FLIP_VERTICAL:   matrix.postScale(1, -1); break;
+                case android.media.ExifInterface.ORIENTATION_TRANSPOSE:  matrix.postRotate(90); matrix.postScale(-1, 1); break;
+                case android.media.ExifInterface.ORIENTATION_TRANSVERSE: matrix.postRotate(270); matrix.postScale(-1, 1); break;
+                default: break;
+            }
+            if (!matrix.isIdentity()) {
+                android.graphics.Bitmap rotated = android.graphics.Bitmap.createBitmap(
+                        bmp, 0, 0, bmp.getWidth(), bmp.getHeight(), matrix, true);
+                if (rotated != bmp) {
+                    bmp.recycle();
+                    bmp = rotated;
+                }
+            }
 
             // Step 3: precise scale to max 1280 on the longest side
             int bw = bmp.getWidth(), bh = bmp.getHeight();
@@ -3789,7 +3908,8 @@ public class ChatMediaActivity extends BaseActivity {
         long now = System.currentTimeMillis();
         long exp = getDisappearMs() > 0 ? now + getDisappearMs() : 0;
         
-        // Optimistic UI for media
+        final Context appCtx = getApplicationContext();
+        // Optimistic UI for media (skip view mutations if the user navigated away mid-upload)
         Message m = new Message(msgId, conversationId, myUid, "", now, false, storagePath, mediaType);
         m.setExpiresAt(exp);
         m.setMediaKey(mediaKey);
@@ -3797,23 +3917,30 @@ public class ChatMediaActivity extends BaseActivity {
         m.setChunked(chunked);
         if (caption != null && !caption.isEmpty()) m.setCaption(caption);
         m.setStatus("pending");
-        adapter.appendMessage(m);
         knownIds.add(msgId);
-        recyclerView.scrollToPosition(adapter.getItemCount() - 1);
+        if (!isFinishing() && !isDestroyed() && adapter != null && recyclerView != null) {
+            adapter.appendMessage(m);
+            recyclerView.scrollToPosition(adapter.getItemCount() - 1);
+        }
 
         // Signal-grade E2EE: seal the AES-256 mediaKey and caption inside a Signal ciphertext
         // so Firestore never sees the media decryption key or caption plaintext.
-        cryptoExecutor.execute(() -> {
+        ExecutorService sealExec = cryptoExecutor.isShutdown()
+                ? com.duoshield.app.util.SharedExecutors.io() : cryptoExecutor;
+        sealExec.execute(() -> {
             final SignalCipherHelper.EncryptResult sealed;
             try {
                 String envelope = com.duoshield.app.crypto.SealedMediaEnvelope.encode(mediaKey, caption, null);
-                sealed = SignalCipherHelper.encrypt(ChatMediaActivity.this, partnerUid, envelope);
+                sealed = SignalCipherHelper.encrypt(appCtx, partnerUid, envelope);
             } catch (Exception ex) {
                 Log.e(TAG, "Media Signal seal failed (" + com.duoshield.app.util.LogRedact.error(ex) + ")");
+                m.setStatus("failed");
+                com.duoshield.app.util.SharedExecutors.io().execute(() -> {
+                    try { AppDatabase.getInstance(appCtx).messageDao().insert(m); } catch (Exception ignored) {}
+                });
                 runOnUiThread(() -> {
-                    m.setStatus("failed");
-                    adapter.updateMessage(msgId, msg -> msg.setStatus("failed"));
-                    saveToRoom(m);
+                    if (isFinishing() || isDestroyed()) return;
+                    if (adapter != null) adapter.updateMessage(msgId, msg -> msg.setStatus("failed"));
                     Toast.makeText(ChatMediaActivity.this,
                             "Could not encrypt media key. Please try again.", Toast.LENGTH_SHORT).show();
                 });
@@ -3842,16 +3969,21 @@ public class ChatMediaActivity extends BaseActivity {
             OutboxMessage queued = new OutboxMessage(msgId, conversationId, partnerUid, myUid,
                     sealed.ciphertextB64, sealed.sigType, mediaType, null, null, exp, now);
             queued.setMediaMetadata(storagePath, null, sealedThumb, null, chunked);
-            dbExecutor.execute(() -> {
-                AppDatabase.getInstance(ChatMediaActivity.this).outboxDao().insert(queued);
-                MessageOutboxWorker.enqueue(ChatMediaActivity.this);
+            ExecutorService outboxExec = dbExecutor.isShutdown()
+                    ? com.duoshield.app.util.SharedExecutors.io() : dbExecutor;
+            outboxExec.execute(() -> {
+                AppDatabase.getInstance(appCtx).outboxDao().insert(queued);
+                MessageOutboxWorker.enqueue(appCtx);
             });
 
-            if (!FirebaseCostGuard.getInstance(ChatMediaActivity.this).reserveWrite(1)) {
+            if (!FirebaseCostGuard.getInstance(appCtx).reserveWrite(1)) {
+                m.setStatus("failed");
+                com.duoshield.app.util.SharedExecutors.io().execute(() -> {
+                    try { AppDatabase.getInstance(appCtx).messageDao().insert(m); } catch (Exception ignored) {}
+                });
                 runOnUiThread(() -> {
-                    m.setStatus("failed");
-                    adapter.updateMessage(msgId, msg -> msg.setStatus("failed"));
-                    saveToRoom(m);
+                    if (isFinishing() || isDestroyed()) return;
+                    if (adapter != null) adapter.updateMessage(msgId, msg -> msg.setStatus("failed"));
                     Toast.makeText(ChatMediaActivity.this,
                             "Daily write budget reached. Media is saved and will retry after reset.",
                             Toast.LENGTH_LONG).show();
@@ -3861,20 +3993,26 @@ public class ChatMediaActivity extends BaseActivity {
             db.collection("chats").document(conversationId)
               .collection("messages").document(msgId).set(doc)
           .addOnSuccessListener(v -> {
-              dbExecutor.execute(() -> AppDatabase.getInstance(ChatMediaActivity.this)
-                      .outboxDao().delete(msgId));
+              ExecutorService delExec = dbExecutor.isShutdown()
+                      ? com.duoshield.app.util.SharedExecutors.io() : dbExecutor;
+              delExec.execute(() -> {
+                  AppDatabase dbLocal = AppDatabase.getInstance(appCtx);
+                  dbLocal.outboxDao().delete(msgId);
+                  m.setStatus("sent");
+                  dbLocal.messageDao().insert(m);
+              });
               m.setStatus("sent");
-              adapter.updateMessage(msgId, msg -> msg.setStatus("sent"));
-              saveToRoom(m);
-              ConversationMetaUpdater.update(ChatMediaActivity.this, conversationId, myUid,
-                  partnerUid, caption != null && !caption.isEmpty()
-                      ? previewFor(caption)
-                      : ("video".equals(mediaType) ? "Video 🎬" : "Photo 🖼"));
-              notifyPartner("DuoShield", "video".equals(mediaType) ? "Sent a video 🎬" : "Sent a photo 🖼", msgId);
+              if (!isFinishing() && !isDestroyed() && adapter != null) {
+                  adapter.updateMessage(msgId, msg -> msg.setStatus("sent"));
+              }
+              ConversationMetaUpdater.update(appCtx, conversationId, myUid,
+                  partnerUid, "Encrypted message");
+              notifyPartner("DuoShield", "video".equals(mediaType) ? "Sent a video 🎬"
+                      : "file".equals(mediaType) ? "Sent a document 📄" : "Sent a photo 🖼", msgId);
               // Schedule B2 file deletion 24 hours after upload
               if (B2StorageHelper.isB2Path(storagePath)) {
                   com.duoshield.app.db.B2CleanupWorker.schedule(
-                          ChatMediaActivity.this, storagePath, conversationId, msgId);
+                          appCtx, storagePath, conversationId, msgId);
               }
           })
           .addOnFailureListener(e -> {
@@ -3987,7 +4125,7 @@ public class ChatMediaActivity extends BaseActivity {
         }
         adapter.removeMessage(msg.getId());
         knownIds.remove(msg.getId());
-        if ("image".equals(msg.getMediaType()) || "video".equals(msg.getMediaType())) {
+        if ("image".equals(msg.getMediaType()) || "video".equals(msg.getMediaType()) || "file".equals(msg.getMediaType())) {
             // If it failed at the Firestore step, we still have the B2 path.
             if (msg.getMediaUrl() != null && !msg.getMediaUrl().isEmpty()) {
                 // Carry the inline thumb across the retry. The upload already succeeded,

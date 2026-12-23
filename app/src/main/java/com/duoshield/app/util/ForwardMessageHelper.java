@@ -36,7 +36,8 @@ public class ForwardMessageHelper {
         switch (type) {
             case "image":
             case "video":
-            case "voice": {
+            case "voice":
+            case "file": {
                 String origPath = msg.getMediaUrl();
                 String origKey  = msg.getMediaKey();
 
@@ -46,22 +47,38 @@ public class ForwardMessageHelper {
                     return;
                 }
 
+                final Context appCtx = ctx.getApplicationContext();
                 final String mediaType = type;
+                final String caption = msg.getCaption();
+                final boolean wasChunked = msg.isChunked();
 
-                // Download + decrypt via B2, then re-encrypt + re-upload to B2
-                B2StorageHelper.loadMedia(origPath, origKey, new B2StorageHelper.MediaCallback() {
-                    @Override
-                    public void onLoaded(byte[] plainBytes) {
-                        reEncryptAndUploadToB2(ctx, plainBytes, mediaType, convId, myUid, partnerUid);
-                    }
-                    @Override
-                    public void onError(Exception e) {
-                        Log.e(TAG, "B2 download failed for forward" + " (" + com.duoshield.app.util.LogRedact.error(e) + ")");
-                        new Handler(Looper.getMainLooper()).post(() ->
-                            Toast.makeText(ctx, "Cannot forward — download failed",
-                                Toast.LENGTH_SHORT).show());
-                    }
-                });
+                java.io.File tmpPlain;
+                try {
+                    tmpPlain = java.io.File.createTempFile("fwd_plain_", ".tmp", appCtx.getCacheDir());
+                } catch (Exception e) {
+                    Toast.makeText(ctx, "Cannot forward — storage error", Toast.LENGTH_SHORT).show();
+                    return;
+                }
+
+                // Stream download + decrypt to temp file (supports large/chunked videos without OOM)
+                B2StorageHelper.loadMediaToFile(appCtx, origPath, origKey, tmpPlain, wasChunked,
+                        new B2StorageHelper.FileCallback() {
+                            @Override
+                            public void onReady(java.io.File plainFile) {
+                                reEncryptFileAndUploadToB2(appCtx, plainFile, mediaType, caption,
+                                        convId, myUid, partnerUid);
+                            }
+
+                            @Override
+                            public void onError(Exception e) {
+                                //noinspection ResultOfMethodCallIgnored
+                                tmpPlain.delete();
+                                Log.e(TAG, "B2 download failed for forward (" + com.duoshield.app.util.LogRedact.error(e) + ")");
+                                new Handler(Looper.getMainLooper()).post(() ->
+                                    Toast.makeText(appCtx, "Cannot forward — download failed",
+                                        Toast.LENGTH_SHORT).show());
+                            }
+                        });
                 break;
             }
             default: {
@@ -81,10 +98,12 @@ public class ForwardMessageHelper {
      * Re-encrypts {@code plainBytes} with a fresh AES-256-GCM key and uploads to B2.
      * Always targets B2 regardless of where the original was stored.
      */
-    private static void reEncryptAndUploadToB2(Context ctx, byte[] plainBytes,
-                                                String mediaType, String convId,
-                                                String myUid, String partnerUid) {
-        if (plainBytes == null || plainBytes.length == 0) {
+    private static void reEncryptFileAndUploadToB2(Context ctx, java.io.File plainFile,
+                                                    String mediaType, String caption,
+                                                    String convId, String myUid,
+                                                    String partnerUid) {
+        if (plainFile == null || !plainFile.exists() || plainFile.length() == 0) {
+            if (plainFile != null) plainFile.delete();
             new Handler(Looper.getMainLooper()).post(() ->
                 Toast.makeText(ctx, "Cannot forward — download failed",
                     Toast.LENGTH_SHORT).show());
@@ -92,24 +111,37 @@ public class ForwardMessageHelper {
         }
 
         new Thread(() -> {
+            java.io.File encTmp = null;
             try {
-                B2StorageHelper.EncryptedMedia em = B2StorageHelper.encryptForUpload(plainBytes);
-
+                encTmp = java.io.File.createTempFile("fwd_enc_", ".tmp", ctx.getCacheDir());
                 String ext  = "voice".equals(mediaType) ? ".3gp"
-                            : "video".equals(mediaType) ? ".mp4" : ".jpg";
+                            : "video".equals(mediaType) ? ".mp4"
+                            : "file".equals(mediaType)  ? ".bin" : ".jpg";
                 String mime = "voice".equals(mediaType) ? "audio/3gpp"
-                            : "video".equals(mediaType) ? "video/mp4" : "image/jpeg";
+                            : "video".equals(mediaType) ? "video/mp4"
+                            : "file".equals(mediaType)  ? "application/octet-stream" : "image/jpeg";
                 String objectKey = "media/" + convId + "/" + UUID.randomUUID() + ext;
-                String stored    = B2StorageHelper.uploadFile(em.data, objectKey, mime, null);
+                boolean chunked = "video".equals(mediaType) && plainFile.length() > (50L * 1024 * 1024);
+                android.net.Uri fileUri = android.net.Uri.fromFile(plainFile);
+                String freshKey = chunked
+                        ? B2StorageHelper.encryptUriToChunkedFile(ctx.getContentResolver(), fileUri, objectKey, encTmp)
+                        : B2StorageHelper.encryptUriToFile(ctx.getContentResolver(), fileUri, encTmp);
+                String stored = B2StorageHelper.uploadFileFromDisk(encTmp, objectKey, mime, null);
 
                 MessageBuilder.sendMediaMessage(ctx, convId, myUid, partnerUid,
-                        stored, mediaType, em.keyBase64, /* forwarded= */ true);
-
+                        stored, mediaType, freshKey, caption, chunked, /* forwarded= */ true);
             } catch (Exception e) {
-                Log.e(TAG, "Re-encrypt + B2 re-upload failed for forward" + " (" + com.duoshield.app.util.LogRedact.error(e) + ")");
+                Log.e(TAG, "Re-encrypt + B2 re-upload failed for forward (" + com.duoshield.app.util.LogRedact.error(e) + ")");
                 new Handler(Looper.getMainLooper()).post(() ->
                     Toast.makeText(ctx, "Forward failed — check connection",
                         Toast.LENGTH_SHORT).show());
+            } finally {
+                //noinspection ResultOfMethodCallIgnored
+                plainFile.delete();
+                if (encTmp != null) {
+                    //noinspection ResultOfMethodCallIgnored
+                    encTmp.delete();
+                }
             }
         }, "forward-reencrypt-b2").start();
     }

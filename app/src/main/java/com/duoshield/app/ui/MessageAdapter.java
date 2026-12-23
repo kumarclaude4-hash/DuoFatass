@@ -174,6 +174,73 @@ public class MessageAdapter extends RecyclerView.Adapter<RecyclerView.ViewHolder
                 message.getId());
     }
 
+    /**
+     * Opens the unified swipeable gallery containing all photos and videos in the current
+     * conversation (including expanded multi-item albums) positioned at the tapped item.
+     */
+    private void openMediaGallery(Context ctx, Message tappedMsg, int albumItemIndex) {
+        if (tappedMsg == null) return;
+        java.util.List<MediaGalleryItem> gallery = new java.util.ArrayList<>();
+        int startIndex = -1;
+        String tappedId = tappedMsg.getId();
+        long now = System.currentTimeMillis();
+
+        for (Message m : messages) {
+            if (m == null || m.isDeleted()) continue;
+            if (m.getExpiresAt() > 0 && m.getExpiresAt() <= now) continue;
+            String mType = m.getMediaType();
+            boolean isMine = myUid != null && myUid.equals(m.getSender());
+            String sender = isMine ? "You" : partnerName;
+            long ts = m.getTimestamp();
+            String cap = m.getCaption();
+            String mid = m.getId();
+
+            if ("image".equals(mType) || "video".equals(mType)) {
+                String url = m.getMediaUrl();
+                if (url == null || url.isEmpty()) continue;
+                if (tappedId != null && tappedId.equals(mid) && startIndex < 0) {
+                    startIndex = gallery.size();
+                }
+                gallery.add(new MediaGalleryItem(
+                        url, m.getMediaKey(), mType, m.isChunked(), sender, ts, cap, mid));
+            } else if ("media_group".equals(mType)) {
+                String json = m.getMediaItems();
+                if (json == null || json.isEmpty()) continue;
+                try {
+                    org.json.JSONArray arr = new org.json.JSONArray(json);
+                    for (int idx = 0; idx < arr.length(); idx++) {
+                        org.json.JSONObject obj = arr.getJSONObject(idx);
+                        String u = obj.optString("url", null);
+                        if (u == null || u.isEmpty()) u = obj.optString("path", null);
+                        if (u == null || u.isEmpty()) continue;
+                        String k = obj.optString("key", null);
+                        String t = obj.optString("type", "image");
+                        if (tappedId != null && tappedId.equals(mid) && idx == albumItemIndex
+                                && startIndex < 0) {
+                            startIndex = gallery.size();
+                        }
+                        gallery.add(new MediaGalleryItem(u, k, t, false, sender, ts, cap, mid));
+                    }
+                } catch (org.json.JSONException ignored) {}
+            }
+        }
+
+        if (gallery.isEmpty()) return;
+        if (startIndex < 0) startIndex = 0;
+
+        String token = MediaGalleryItem.Store.put(gallery, startIndex);
+        Intent intent = new Intent(ctx, com.duoshield.app.MediaGalleryActivity.class);
+        intent.putExtra(com.duoshield.app.MediaGalleryActivity.EXTRA_SESSION_TOKEN, token);
+        if (viewerConversationId != null) {
+            intent.putExtra(com.duoshield.app.MediaGalleryActivity.EXTRA_CONVERSATION_ID,
+                    viewerConversationId);
+            intent.putExtra(com.duoshield.app.MediaGalleryActivity.EXTRA_MY_UID, myUid);
+            intent.putExtra(com.duoshield.app.MediaGalleryActivity.EXTRA_PARTNER_UID,
+                    viewerPartnerUid);
+        }
+        ctx.startActivity(intent);
+    }
+
     public void setOnVoiceSpeedToggleListener(OnVoiceSpeedToggleListener l) {
         this.voiceSpeedListener = l;
     }
@@ -787,20 +854,7 @@ public class MessageAdapter extends RecyclerView.Adapter<RecyclerView.ViewHolder
                 final String  vidSender  = mine ? "You" : partnerName;
                 final long    vidTs      = msg.getTimestamp();
                 final String  vidCaption = msg.getCaption();
-                h.videoContainer.setOnClickListener(v -> {
-                    Intent i = new Intent(ctx, com.duoshield.app.MediaViewerActivity.class);
-                    i.putExtra(com.duoshield.app.MediaViewerActivity.EXTRA_URL, vidRef);
-                    i.putExtra(com.duoshield.app.MediaViewerActivity.EXTRA_MEDIA_KEY, vidKey);
-                    // Read off the message rather than probed from the object: the viewer has to
-                    // pick a decrypt path before it has seen a single byte, and this row is the
-                    // only place that knows which format the sender wrote.
-                    i.putExtra(com.duoshield.app.MediaViewerActivity.EXTRA_CHUNKED, vidChunked);
-                    i.putExtra(com.duoshield.app.MediaViewerActivity.EXTRA_SENDER_NAME, vidSender);
-                    i.putExtra(com.duoshield.app.MediaViewerActivity.EXTRA_TIMESTAMP, vidTs);
-                    i.putExtra(com.duoshield.app.MediaViewerActivity.EXTRA_CAPTION, vidCaption);
-                    addViewerContext(i, msg);
-                    ctx.startActivity(i);
-                });
+                h.videoContainer.setOnClickListener(v -> openMediaGallery(ctx, msg, 0));
 
             } else {
                 // Legacy Firebase Storage URL
@@ -810,15 +864,7 @@ public class MessageAdapter extends RecyclerView.Adapter<RecyclerView.ViewHolder
                 final String vidSenderLegacy  = mine ? "You" : partnerName;
                 final long   vidTsLegacy       = msg.getTimestamp();
                 final String vidCaptionLegacy  = msg.getCaption();
-                h.videoContainer.setOnClickListener(v -> {
-                    Intent i = new Intent(ctx, com.duoshield.app.MediaViewerActivity.class);
-                    i.putExtra(com.duoshield.app.MediaViewerActivity.EXTRA_URL, vidRef);
-                    i.putExtra(com.duoshield.app.MediaViewerActivity.EXTRA_SENDER_NAME, vidSenderLegacy);
-                    i.putExtra(com.duoshield.app.MediaViewerActivity.EXTRA_TIMESTAMP, vidTsLegacy);
-                    i.putExtra(com.duoshield.app.MediaViewerActivity.EXTRA_CAPTION, vidCaptionLegacy);
-                    addViewerContext(i, msg);
-                    ctx.startActivity(i);
-                });
+                h.videoContainer.setOnClickListener(v -> openMediaGallery(ctx, msg, 0));
             }
 
         } else if ("voice".equals(type)) {
@@ -899,12 +945,41 @@ public class MessageAdapter extends RecyclerView.Adapter<RecyclerView.ViewHolder
             // useful control regardless of who sent the note.
             bindVoiceTrailingSlot(h, msg, ctx, mine, playing);
 
+        } else if ("file".equals(type) || "document".equals(type)) {
+            h.contactCardContainer.setVisibility(View.VISIBLE);
+            String meta = msg.getCaption() != null ? msg.getCaption() : "";
+            String[] parts = meta.split("\\|", 3);
+            final String docName = (parts.length > 0 && !parts[0].isEmpty()) ? parts[0] : "Document";
+            final String docMime = (parts.length > 1 && !parts[1].isEmpty()) ? parts[1] : "application/octet-stream";
+            final String docSize = (parts.length > 2 && !parts[2].isEmpty()) ? parts[2] : "Encrypted document";
+            h.cardName.setText("\uD83D\uDCC4 " + docName);
+            h.cardUid.setText(docSize);
+            h.cardCopyBtn.setText("Open");
+            h.cardCopyBtn.setEnabled(true);
+            final String docUrl = msg.getMediaUrl();
+            final String docKey = msg.getMediaKey();
+            h.cardCopyBtn.setOnClickListener(v -> {
+                if (docUrl == null || docUrl.isEmpty()) {
+                    Toast.makeText(ctx, "Document not available.", Toast.LENGTH_SHORT).show();
+                    return;
+                }
+                h.cardCopyBtn.setEnabled(false);
+                h.cardCopyBtn.setText("Loading\u2026");
+                com.duoshield.app.util.SecureShareHelper.openDocument(
+                        ctx, docUrl, docKey, docName, docMime, () -> {
+                            h.cardCopyBtn.setEnabled(true);
+                            h.cardCopyBtn.setText("Open");
+                        });
+            });
+
         } else if ("contact_card".equals(type)) {
             h.contactCardContainer.setVisibility(View.VISIBLE);
             String[] p = (msg.getText() != null ? msg.getText() : "").split("\\|", 2);
             h.cardName.setText(p.length > 0 ? p[0] : "DuoShield User");
             String uid = p.length > 1 ? p[1] : "";
             h.cardUid.setText(uid.isEmpty() ? "" : "ID: " + uid);
+            h.cardCopyBtn.setText("Copy ID");
+            h.cardCopyBtn.setEnabled(true);
             h.cardCopyBtn.setOnClickListener(v -> {
                 ClipboardManager cm = (ClipboardManager)
                     ctx.getSystemService(Context.CLIPBOARD_SERVICE);
@@ -937,16 +1012,7 @@ public class MessageAdapter extends RecyclerView.Adapter<RecyclerView.ViewHolder
             final String imgSender  = mine ? "You" : partnerName;
             final long   imgTs       = msg.getTimestamp();
             final String imgCaption  = msg.getCaption();
-            h.imageView.setOnClickListener(v -> {
-                Intent i = new Intent(ctx, com.duoshield.app.FullScreenImageActivity.class);
-                i.putExtra(com.duoshield.app.FullScreenImageActivity.EXTRA_URL, imgRef);
-                i.putExtra(com.duoshield.app.FullScreenImageActivity.EXTRA_MEDIA_KEY, imgKey);
-                i.putExtra(com.duoshield.app.FullScreenImageActivity.EXTRA_SENDER_NAME, imgSender);
-                i.putExtra(com.duoshield.app.FullScreenImageActivity.EXTRA_TIMESTAMP, imgTs);
-                i.putExtra(com.duoshield.app.FullScreenImageActivity.EXTRA_CAPTION, imgCaption);
-                addViewerContext(i, msg);
-                ctx.startActivity(i);
-            });
+            h.imageView.setOnClickListener(v -> openMediaGallery(ctx, msg, 0));
 
             if (com.duoshield.app.util.B2StorageHelper.isB2Path(imgRef)) {
                 // B2 encrypted image — serve from cache instantly, or download+decrypt async
@@ -1288,31 +1354,7 @@ public class MessageAdapter extends RecyclerView.Adapter<RecyclerView.ViewHolder
                 // The caption belongs to the album message as a whole, so every slot carries
                 // it — matches the single-image and video launch sites, which pass all three.
                 final String albumCaption = msg.getCaption();
-                slots[i].setOnClickListener(v -> {
-                    Intent intent;
-                    if ("video".equals(finalType)) {
-                        intent = new Intent(ctx, com.duoshield.app.MediaViewerActivity.class);
-                        intent.putExtra(com.duoshield.app.MediaViewerActivity.EXTRA_URL, finalUrl);
-                        intent.putExtra(com.duoshield.app.MediaViewerActivity.EXTRA_MEDIA_KEY, finalKey);
-                        // No EXTRA_CHUNKED here, and that is correct rather than an omission:
-                        // album items carry no per-item format flag and the multi-media upload
-                        // path never writes the chunked format, so every item in this grid is
-                        // whole-blob. The viewer's false default is the accurate answer.
-                        intent.putExtra(com.duoshield.app.MediaViewerActivity.EXTRA_SENDER_NAME, albumSender);
-                        intent.putExtra(com.duoshield.app.MediaViewerActivity.EXTRA_TIMESTAMP, albumTs);
-                        intent.putExtra(com.duoshield.app.MediaViewerActivity.EXTRA_CAPTION, albumCaption);
-                        addViewerContext(intent, msg);
-                    } else {
-                        intent = new Intent(ctx, com.duoshield.app.FullScreenImageActivity.class);
-                        intent.putExtra(com.duoshield.app.FullScreenImageActivity.EXTRA_URL, finalUrl);
-                        intent.putExtra(com.duoshield.app.FullScreenImageActivity.EXTRA_MEDIA_KEY, finalKey);
-                        intent.putExtra(com.duoshield.app.FullScreenImageActivity.EXTRA_SENDER_NAME, albumSender);
-                        intent.putExtra(com.duoshield.app.FullScreenImageActivity.EXTRA_TIMESTAMP, albumTs);
-                        intent.putExtra(com.duoshield.app.FullScreenImageActivity.EXTRA_CAPTION, albumCaption);
-                        addViewerContext(intent, msg);
-                    }
-                    ctx.startActivity(intent);
-                });
+                slots[i].setOnClickListener(v -> openMediaGallery(ctx, msg, fi));
             }
         } catch (org.json.JSONException e) {
             android.util.Log.w("MessageAdapter", "bindMediaGrid: bad JSON (" + com.duoshield.app.util.LogRedact.error(e) + ")");
