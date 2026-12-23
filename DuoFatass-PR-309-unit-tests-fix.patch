@@ -1,0 +1,77 @@
+diff --git a/app/src/test/java/com/duoshield/app/S319ManifestTest.java b/app/src/test/java/com/duoshield/app/S319ManifestTest.java
+--- a/app/src/test/java/com/duoshield/app/S319ManifestTest.java
++++ b/app/src/test/java/com/duoshield/app/S319ManifestTest.java
+@@ -62,9 +62,9 @@
+ 
+     /**
+      * S08-M2: file_paths.xml may expose only the two narrowly scoped roots
+-     * used by the app: shared/ for media sharing and updates/ under the app's
+-     * external-files directory for the verified APK installer handoff. It must
+-     * not declare either external-storage root or an unscoped "." root.
++     * used by the app: shared/ under cache for media sharing and updates/ under
++     * the app's private internal files directory for the verified APK installer
++     * handoff. It must not declare any external-storage root or an unscoped "." root.
+      */
+     @Test
+     public void filePaths_declaresOnlyScopedSharedCacheRoot() throws Exception {
+@@ -92,12 +92,13 @@
+         assertEquals("cache-path", sharedPath.getTagName());
+         assertEquals("shared/", sharedPath.getAttribute("path"));
+         assertNotNull(updatesPath);
+-        assertEquals("external-files-path", updatesPath.getTagName());
++        assertEquals("files-path", updatesPath.getTagName());
+         assertEquals("updates/", updatesPath.getAttribute("path"));
+ 
+-        // Explicitly reject the external-cache and unscoped files roots.
++        // Explicitly reject external-storage roots (updates/ now lives in private internal storage).
+         assertEquals(0, root.getElementsByTagName("external-cache-path").getLength());
+-        assertEquals(0, root.getElementsByTagName("files-path").getLength());
++        assertEquals(0, root.getElementsByTagName("external-files-path").getLength());
++        assertEquals(0, root.getElementsByTagName("external-path").getLength());
+     }
+ 
+     // ── file lookup / parsing ────────────────────────────────────────────
+diff --git a/app/src/test/java/com/duoshield/app/crypto/SealedMediaEnvelopeTest.java b/app/src/test/java/com/duoshield/app/crypto/SealedMediaEnvelopeTest.java
+--- a/app/src/test/java/com/duoshield/app/crypto/SealedMediaEnvelopeTest.java
++++ b/app/src/test/java/com/duoshield/app/crypto/SealedMediaEnvelopeTest.java
+@@ -1,6 +1,9 @@
+ package com.duoshield.app.crypto;
+ 
+ import org.junit.Test;
++import org.junit.runner.RunWith;
++import org.robolectric.RobolectricTestRunner;
++import org.robolectric.annotation.Config;
+ 
+ import static org.junit.Assert.assertEquals;
+ import static org.junit.Assert.assertNotNull;
+@@ -8,6 +11,8 @@
+ import static org.junit.Assert.assertTrue;
+ 
+ /** Unit tests for {@link SealedMediaEnvelope} E2EE media-key/caption sealing. */
++@RunWith(RobolectricTestRunner.class)
++@Config(manifest = Config.NONE, sdk = 33)
+ public class SealedMediaEnvelopeTest {
+ 
+     @Test
+diff --git a/app/src/test/java/com/duoshield/app/crypto/SealedSenderEnvelopeTest.java b/app/src/test/java/com/duoshield/app/crypto/SealedSenderEnvelopeTest.java
+--- a/app/src/test/java/com/duoshield/app/crypto/SealedSenderEnvelopeTest.java
++++ b/app/src/test/java/com/duoshield/app/crypto/SealedSenderEnvelopeTest.java
+@@ -1,6 +1,9 @@
+ package com.duoshield.app.crypto;
+ 
+ import org.junit.Test;
++import org.junit.runner.RunWith;
++import org.robolectric.RobolectricTestRunner;
++import org.robolectric.annotation.Config;
+ 
+ import java.nio.charset.StandardCharsets;
+ 
+@@ -10,6 +13,8 @@
+ import static org.junit.Assert.fail;
+ 
+ /** Unit tests for {@link SealedSenderEnvelope}. */
++@RunWith(RobolectricTestRunner.class)
++@Config(manifest = Config.NONE, sdk = 33)
+ public class SealedSenderEnvelopeTest {
+ 
+     private static final byte[] SHARED_SECRET =
