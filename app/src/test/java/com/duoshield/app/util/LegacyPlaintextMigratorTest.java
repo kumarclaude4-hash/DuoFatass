@@ -13,6 +13,8 @@ import org.junit.Test;
 import org.junit.runner.RunWith;
 import org.robolectric.RobolectricTestRunner;
 import org.robolectric.RuntimeEnvironment;
+import org.robolectric.annotation.Config;
+
 
 import java.util.Arrays;
 import java.util.HashSet;
@@ -22,6 +24,8 @@ import java.util.UUID;
 
 /** Regression coverage for lossless legacy plaintext-preference migration. */
 @RunWith(RobolectricTestRunner.class)
+    @Config(manifest = Config.NONE, sdk = 33)
+    
 public class LegacyPlaintextMigratorTest {
 
     private static String uniqueFileName() {
