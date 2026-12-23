@@ -187,6 +187,19 @@ android {
             // assets and manifest on the unit-test classpath to boot its Android
             // runtime. Harmless for the plain JUnit suites.
             includeAndroidResources true
+
+            // Maven Central intermittently rate-limits GitHub Actions runners
+            // with HTTP 429/5xx during Robolectric's runtime android-all JAR
+            // fetch (MavenArtifactFetcher). Route cold downloads through
+            // Google's official Maven Central mirror unless overridden on the
+            // command line via -Drobolectric.dependency.repo.url=...
+            all {
+                if (!System.getProperty('robolectric.dependency.repo.url')) {
+                    systemProperty 'robolectric.dependency.repo.url',
+                            'https://maven-central.storage-download.googleapis.com/maven2'
+                    systemProperty 'robolectric.dependency.repo.id', 'google-maven-central'
+                }
+            }
         }
     }
 
