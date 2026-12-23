@@ -57,7 +57,8 @@ public class CallForegroundService extends Service {
     /** Broadcast sent to {@link CallActivity} when the notification "Mute" button is tapped. */
     public static final String BROADCAST_TOGGLE_MUTE = "com.duoshield.action.TOGGLE_MUTE";
 
-    private static final int NOTIFICATION_ID = 9001;
+    // Keep outside NotificationStyler's [9000, 10499] incoming/missed call ID range.
+    private static final int NOTIFICATION_ID = 10500;
 
     // ─────────────────────────────────────────────────────────────────────────
 
@@ -90,12 +91,21 @@ public class CallForegroundService extends Service {
         }
 
         // ── ACTION_START ──────────────────────────────────────────────────────
+        // If the call already ended before this delayed start arrived, don't resurrect a
+        // zombie ongoing-call notification.
+        if (!CallSession.isLive()) {
+            NotificationStyler.cancelAllIncomingCalls(this);
+            stopForeground(true);
+            stopSelf();
+            return START_NOT_STICKY;
+        }
         String  partnerName = intent.getStringExtra(EXTRA_PARTNER_NAME);
         String  callId      = intent.getStringExtra(EXTRA_CALL_ID);
         boolean isVideo     = intent.getBooleanExtra(EXTRA_IS_VIDEO, false);
         if (partnerName == null || partnerName.isEmpty()) partnerName = "DuoShield";
 
         NotificationHelper.createChannel(this);
+        NotificationStyler.cancelIncomingCall(this, callId);
         Notification notification = buildNotification(partnerName, callId, isVideo);
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
@@ -140,7 +150,7 @@ public class CallForegroundService extends Service {
 
         String contentText = isVideo ? "Video call in progress" : "Voice call in progress";
 
-        return new NotificationCompat.Builder(this, NotificationStyler.CH_CALLS)
+        return new NotificationCompat.Builder(this, NotificationStyler.CH_CALLS_ONGOING)
                 .setContentTitle(partnerName)
                 .setContentText(contentText)
                 .setSmallIcon(R.drawable.ic_call_phone)
@@ -149,7 +159,8 @@ public class CallForegroundService extends Service {
                 .setContentIntent(openPi)
                 .addAction(R.drawable.ic_mic_off, "Mute", mutePi)
                 .addAction(R.drawable.ic_call_end, "End", endPi)
-                .setPriority(NotificationCompat.PRIORITY_MAX)
+                .setPriority(NotificationCompat.PRIORITY_LOW)
+                .setSilent(true)
                 .setCategory(NotificationCompat.CATEGORY_CALL)
                 .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
                 .build();

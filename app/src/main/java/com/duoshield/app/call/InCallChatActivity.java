@@ -59,14 +59,18 @@ public class InCallChatActivity extends AppCompatActivity {
     /** Intent extras — set by CallActivity when opening this screen. */
     public static final String EXTRA_CALL_ID      = "incall_call_id";
     public static final String EXTRA_MY_UID       = "incall_my_uid";
+    public static final String EXTRA_PARTNER_ID   = "incall_partner_id";
     public static final String EXTRA_PARTNER_NAME = "incall_partner_name";
     /** False for voice-only calls, where there is no video to float. */
     public static final String EXTRA_IS_VIDEO     = "incall_is_video";
 
     private String callId;
     private String myUid;
+    private String partnerId;
     private String partnerName;
     private boolean isVideo;
+    private volatile byte[] callChatKey;
+    private List<DocumentSnapshot> lastSnapshots;
 
     private RecyclerView rvMessages;
     private EditText     etMessage;
@@ -143,6 +147,11 @@ public class InCallChatActivity extends AppCompatActivity {
 
         callId      = getIntent().getStringExtra(EXTRA_CALL_ID);
         myUid       = getIntent().getStringExtra(EXTRA_MY_UID);
+        partnerId   = getIntent().getStringExtra(EXTRA_PARTNER_ID);
+        if (partnerId == null || partnerId.isEmpty()) {
+            CallSession s = CallSession.current();
+            if (s != null) partnerId = s.partnerId;
+        }
         partnerName = getIntent().getStringExtra(EXTRA_PARTNER_NAME);
         isVideo     = getIntent().getBooleanExtra(EXTRA_IS_VIDEO, false);
         if (partnerName == null) partnerName = "Unknown";
@@ -157,7 +166,25 @@ public class InCallChatActivity extends AppCompatActivity {
         initPip();
         chatColumn        = findViewById(R.id.chatColumn);
         pipLocalContainer = findViewById(R.id.pipLocalContainer);
+        resolveCallChatKey();
         listenForMessages();
+    }
+
+    private void resolveCallChatKey() {
+        InCallChatCrypto.resolveKeyAsync(this, partnerId, callId, new InCallChatCrypto.KeyCallback() {
+            @Override
+            public void onKeyReady(byte[] key) {
+                callChatKey = key;
+                if (lastSnapshots != null && !isFinishing() && !isDestroyed()) {
+                    renderSnapshots(lastSnapshots);
+                }
+            }
+
+            @Override
+            public void onKeyUnavailable() {
+                Log.w(TAG, "In-call chat E2EE key unavailable");
+            }
+        });
     }
 
     @Override
@@ -552,12 +579,37 @@ public class InCallChatActivity extends AppCompatActivity {
         String text = etMessage.getText().toString().trim();
         if (TextUtils.isEmpty(text)) return;
 
+        byte[] key = callChatKey;
+        if (key == null) {
+            android.widget.Toast.makeText(this,
+                    "Securing in-call chat… try again in a moment",
+                    android.widget.Toast.LENGTH_SHORT).show();
+            resolveCallChatKey();
+            return;
+        }
+
+        long ts = System.currentTimeMillis();
+        String wireText;
+        try {
+            wireText = InCallChatCrypto.encrypt(key, callId, myUid, ts, text);
+        } catch (Exception e) {
+            Log.w(TAG, "In-call chat encrypt failed (" + com.duoshield.app.util.LogRedact.error(e) + ")");
+            android.widget.Toast.makeText(this,
+                    "Could not encrypt message", android.widget.Toast.LENGTH_SHORT).show();
+            return;
+        }
+        if (wireText.length() > InCallChatCrypto.MAX_WIRE_LENGTH) {
+            android.widget.Toast.makeText(this,
+                    "Message is too long", android.widget.Toast.LENGTH_SHORT).show();
+            return;
+        }
+
         etMessage.setText("");
 
         Map<String, Object> doc = new HashMap<>();
         doc.put("senderId", myUid);
-        doc.put("text", text);
-        doc.put("ts", System.currentTimeMillis());
+        doc.put("text", wireText);
+        doc.put("ts", ts);
 
         FirebaseFirestore.getInstance()
                 .collection("calls").document(callId)
@@ -596,25 +648,43 @@ public class InCallChatActivity extends AppCompatActivity {
                     if (snapshots == null) return;
                     listenAttempts = 0;
 
-                    List<InCallChatMessage> updated = new ArrayList<>();
-                    for (DocumentSnapshot ds : snapshots.getDocuments()) {
-                        String senderId = ds.getString("senderId");
-                        String text     = ds.getString("text");
-                        Long   ts       = ds.getLong("ts");
-                        if (TextUtils.isEmpty(text) || senderId == null) continue;
-                        updated.add(new InCallChatMessage(
-                                ds.getId(), senderId, text,
-                                ts != null ? ts : 0L,
-                                senderId.equals(myUid)));
-                    }
-
-                    runOnUiThread(() -> {
-                        if (isFinishing() || isDestroyed()) return;
-                        adapter.submitMessages(updated);
-                        if (!messages.isEmpty()) {
-                            rvMessages.scrollToPosition(messages.size() - 1);
-                        }
-                    });
+                    lastSnapshots = snapshots.getDocuments();
+                    renderSnapshots(lastSnapshots);
                 });
+    }
+
+    private void renderSnapshots(List<DocumentSnapshot> docs) {
+        byte[] key = callChatKey;
+        List<InCallChatMessage> updated = new ArrayList<>();
+        for (DocumentSnapshot ds : docs) {
+            String senderId = ds.getString("senderId");
+            String rawText  = ds.getString("text");
+            Long   tsObj    = ds.getLong("ts");
+            if (TextUtils.isEmpty(rawText) || senderId == null) continue;
+            long ts = tsObj != null ? tsObj : 0L;
+            String displayText = rawText;
+            if (InCallChatCrypto.isEncrypted(rawText)) {
+                if (key == null) {
+                    displayText = "Decrypting…";
+                } else {
+                    try {
+                        displayText = InCallChatCrypto.decrypt(key, callId, senderId, ts, rawText);
+                    } catch (Exception ex) {
+                        displayText = "Unable to decrypt message";
+                    }
+                }
+            }
+            updated.add(new InCallChatMessage(
+                    ds.getId(), senderId, displayText, ts,
+                    senderId.equals(myUid)));
+        }
+
+        runOnUiThread(() -> {
+            if (isFinishing() || isDestroyed()) return;
+            adapter.submitMessages(updated);
+            if (!messages.isEmpty()) {
+                rvMessages.scrollToPosition(messages.size() - 1);
+            }
+        });
     }
 }

@@ -108,6 +108,7 @@ public final class CallSession {
     private volatile UiHooks ui;
     private volatile boolean muted;
     private volatile boolean cameraOff;
+    private volatile boolean remoteCameraOff;
     /** Speaker was the user's choice before a wired headset took over (restored on unplug). */
     private volatile boolean speakerPreferred;
     private volatile boolean wasConnected;
@@ -152,8 +153,9 @@ public final class CallSession {
 
     public String  callId()        { return callId; }
     public boolean isVideo()       { return video; }
-    public boolean isMuted()       { return muted; }
-    public boolean isCameraOff()   { return cameraOff; }
+    public boolean isMuted()           { return muted; }
+    public boolean isCameraOff()       { return cameraOff; }
+    public boolean isRemoteCameraOff() { return remoteCameraOff; }
     public boolean wasConnected()  { return wasConnected; }
     public long    callStartMs()   { return callStartMs; }
 
@@ -215,6 +217,10 @@ public final class CallSession {
         // on API 31+, where the legacy setSpeakerphoneOn()/startBluetoothSco() calls are ignored.
         AudioRouteController routes = manager.audioRoute();
         if (routes != null) {
+            routes.setOnRouteChangedListener(() -> {
+                UiHooks u = ui;
+                if (u != null) u.onAudioRouteChanged();
+            });
             routes.beginSession(video);
             speakerPreferred = routes.currentKind() == AudioRouteController.Kind.SPEAKER;
         } else {
@@ -269,20 +275,38 @@ public final class CallSession {
 
     // ── Session-level receivers ───────────────────────────────────────────────
 
-    /** Wired headset plug/unplug → re-route, whether or not a call screen is showing. */
+    /** Wired & Bluetooth headset connect/disconnect → auto-route to earbuds, fallback cleanly. */
     private final BroadcastReceiver headsetReceiver = new BroadcastReceiver() {
         @Override public void onReceive(Context context, Intent intent) {
-            if (!AudioManager.ACTION_HEADSET_PLUG.equals(intent.getAction())) return;
-            int state = intent.getIntExtra("state", -1);
-            if (manager.audioRoute() == null) return;
-            if (state == 1) {
-                applyRouteKind(AudioRouteController.Kind.WIRED);   // prefer it over the speaker
-                speakerPreferred = false;
-            } else if (state == 0) {
-                // Unplugged: fall back to what it was before the headset came in.
-                applyRouteKind(speakerPreferred
-                        ? AudioRouteController.Kind.SPEAKER
-                        : AudioRouteController.Kind.EARPIECE);
+            String action = intent.getAction();
+            AudioRouteController routes = manager.audioRoute();
+            if (routes == null) return;
+            if (AudioManager.ACTION_HEADSET_PLUG.equals(action)) {
+                int state = intent.getIntExtra("state", -1);
+                if (state == 1) {
+                    applyRouteKind(AudioRouteController.Kind.WIRED);
+                    speakerPreferred = false;
+                } else if (state == 0) {
+                    if (!routes.ensureHeadsetIfConnected()) {
+                        applyRouteKind(speakerPreferred
+                                ? AudioRouteController.Kind.SPEAKER
+                                : AudioRouteController.Kind.EARPIECE);
+                    }
+                }
+            } else if (AudioManager.ACTION_SCO_AUDIO_STATE_UPDATED.equals(action)
+                    || android.bluetooth.BluetoothHeadset.ACTION_CONNECTION_STATE_CHANGED.equals(action)) {
+                // Whenever Bluetooth earbuds connect, switch to them automatically;
+                // when they disconnect, fall back to speaker (video) or earpiece (voice).
+                if (!routes.ensureHeadsetIfConnected()) {
+                    AudioRouteController.Kind cur = routes.currentKind();
+                    if (cur != AudioRouteController.Kind.BLUETOOTH
+                            && cur != AudioRouteController.Kind.WIRED
+                            && cur != AudioRouteController.Kind.MUTED) {
+                        applyRouteKind(speakerPreferred
+                                ? AudioRouteController.Kind.SPEAKER
+                                : AudioRouteController.Kind.EARPIECE);
+                    }
+                }
             }
             UiHooks u = ui;
             if (u != null) u.onAudioRouteChanged();
@@ -304,7 +328,11 @@ public final class CallSession {
     private void registerReceivers() {
         if (receiversRegistered) return;
         receiversRegistered = true;
-        appCtx.registerReceiver(headsetReceiver, new IntentFilter(AudioManager.ACTION_HEADSET_PLUG));
+        IntentFilter headsetFilter = new IntentFilter();
+        headsetFilter.addAction(AudioManager.ACTION_HEADSET_PLUG);
+        headsetFilter.addAction(AudioManager.ACTION_SCO_AUDIO_STATE_UPDATED);
+        headsetFilter.addAction(android.bluetooth.BluetoothHeadset.ACTION_CONNECTION_STATE_CHANGED);
+        appCtx.registerReceiver(headsetReceiver, headsetFilter);
         IntentFilter f = new IntentFilter();
         f.addAction(CallForegroundService.BROADCAST_END_CALL);
         f.addAction(CallForegroundService.BROADCAST_TOGGLE_MUTE);
@@ -323,6 +351,16 @@ public final class CallSession {
     private final CallManager.CallListener hub = new CallManager.CallListener() {
         @Override public void onCallStateChanged(CallManager.CallState state) {
             if (state == CallManager.CallState.CONNECTED) wasConnected = true;
+            if (state == CallManager.CallState.CONNECTING || state == CallManager.CallState.CONNECTED) {
+                // Re-enforce connected earbuds after WebRTC initializes audio streams.
+                main.post(() -> {
+                    AudioRouteController routes = manager.audioRoute();
+                    if (routes != null && routes.ensureHeadsetIfConnected()) {
+                        UiHooks u = ui;
+                        if (u != null) u.onAudioRouteChanged();
+                    }
+                });
+            }
 
             // The screen sees the state first so it can finish before the session cleans up.
             UiHooks u = ui;
@@ -362,6 +400,17 @@ public final class CallSession {
         @Override public void onLocalMirrorChanged(boolean mirror) {
             UiHooks u = ui;
             if (u != null) u.onLocalMirrorChanged(mirror);
+        }
+
+        @Override public void onRemoteCameraChanged(boolean enabled) {
+            remoteCameraOff = !enabled;
+            UiHooks u = ui;
+            if (u != null) u.onRemoteCameraChanged(enabled);
+        }
+
+        @Override public void onCallBusy() {
+            UiHooks u = ui;
+            if (u != null) u.onCallBusy();
         }
     };
 
@@ -418,6 +467,7 @@ public final class CallSession {
         if (current == this) current = null;
         ui = null;
         unregisterReceivers();
+        com.duoshield.app.notifications.NotificationStyler.cancelAllIncomingCalls(appCtx);
 
         // Removes the ongoing notification. A plain stopService() can race a not-yet-started
         // foreground service, so ask it to stop itself first and fall back when the app is in

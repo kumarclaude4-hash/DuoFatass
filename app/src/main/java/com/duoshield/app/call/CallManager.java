@@ -93,7 +93,18 @@ public class CallManager {
          */
         default void onLocalMirrorChanged(boolean mirror) { }
 
+        /**
+         * Fired when the remote peer toggles their camera on or off, so the UI can switch
+         * cleanly between the live video surface and the avatar + "Camera off" state instead
+         * of freezing on the last decoded frame.
+         */
+        default void onRemoteCameraChanged(boolean enabled) { }
 
+        /**
+         * Fired on the caller side when the callee automatically rejected the call because
+         * they are already in another active call.
+         */
+        default void onCallBusy() { }
     }
 
     public enum CallState {
@@ -158,6 +169,9 @@ public class CallManager {
      */
     private boolean outputMuted = false;
 
+    /** Last known remote camera-off state signaled via Firestore, to avoid redundant callbacks. */
+    private volatile boolean remoteCameraOff = false;
+
     /**
      * The one route controller for this call. Shared with {@link CallActivity} so the picker,
      * the header button and {@link #setSpeakerOn(boolean)} all read and write the same state —
@@ -191,8 +205,19 @@ public class CallManager {
 
     private final List<IceCandidate> pendingCandidates = new ArrayList<>();
     private boolean remoteDescSet = false;
-    /** SDP of the most-recently applied ICE-restart offer — prevents double-applying the same offer. */
+    /** Guards against double-processing an answer snapshot while the E2EE key resolves. */
+    private boolean answerProcessing = false;
+    /** Wire SDP of the most-recently applied ICE-restart offer — prevents double-applying. */
     private String lastRestartOfferSdp = null;
+    /** Wire SDP of the most-recently applied answer — allows applying a fresh answer after ICE restart. */
+    private String lastAnswerSdp = null;
+    /** Per-call 32-byte AES-256-GCM key for E2EE WebRTC SDP & ICE signaling (zeroized on cleanup). */
+    private volatile byte[] signalingKey = null;
+    private final Object signalingKeyLock = new Object();
+    private boolean signalingKeyResolving = false;
+    /** Set under signalingKeyLock before cleanup clears key material and pending waiters. */
+    private volatile boolean cleanedUp = false;
+    private final List<KeyWaiter> signalingKeyWaiters = new ArrayList<>();
 
     private CallState currentState = CallState.IDLE;
 
@@ -263,8 +288,18 @@ public class CallManager {
                         peerConnection.setLocalDescription(new SdpObserver() {
                             @Override public void onCreateSuccess(SessionDescription s) {}
                             @Override public void onSetSuccess() {
-                                // Write the restart offer so the callee picks it up.
-                                repo.writeRestartOffer(callId, sdp.description);
+                                // Encrypt and write the restart offer so DTLS fingerprints stay E2EE.
+                                withSignalingKey(key -> {
+                                    try {
+                                        String enc = CallSignalingCrypto.encrypt(
+                                                key, callId, callerUid(), calleeUid(),
+                                                CallSignalingCrypto.ROLE_RESTART_OFFER, sdp.description);
+                                        repo.writeRestartOffer(callId, enc);
+                                    } catch (Exception ex) {
+                                        Log.e(TAG, "Failed encrypting ICE restart offer ("
+                                                + com.duoshield.app.util.LogRedact.error(ex) + ")");
+                                    }
+                                }, () -> Log.e(TAG, "Signaling key unavailable for ICE restart offer"));
                             }
                             @Override public void onCreateFailure(String s) {}
                             @Override public void onSetFailure(String s) {
@@ -683,13 +718,27 @@ public class CallManager {
 
             @Override
             public void onIceCandidate(IceCandidate candidate) {
-                if (isCaller) {
-                    repo.addCallerCandidate(callId, candidate.sdp,
-                            candidate.sdpMid, candidate.sdpMLineIndex);
-                } else {
-                    repo.addCalleeCandidate(callId, candidate.sdp,
-                            candidate.sdpMid, candidate.sdpMLineIndex);
-                }
+                if (candidate == null || candidate.sdp == null || candidate.sdp.isEmpty()) return;
+                final String cid = callId;
+                final boolean caller = isCaller;
+                withSignalingKey(key -> {
+                    if (currentState == CallState.ENDED || currentState == CallState.FAILED) return;
+                    try {
+                        String encryptedCandidate = CallSignalingCrypto.encryptIceCandidate(
+                                key, cid, callerUid(), calleeUid(), caller,
+                                candidate.sdp, candidate.sdpMid, candidate.sdpMLineIndex);
+                        if (caller) {
+                            repo.addCallerCandidate(cid, encryptedCandidate,
+                                    candidate.sdpMid, candidate.sdpMLineIndex);
+                        } else {
+                            repo.addCalleeCandidate(cid, encryptedCandidate,
+                                    candidate.sdpMid, candidate.sdpMLineIndex);
+                        }
+                    } catch (Exception ex) {
+                        Log.w(TAG, "Failed encrypting local ICE candidate ("
+                                + com.duoshield.app.util.LogRedact.error(ex) + ")");
+                    }
+                }, () -> Log.w(TAG, "Dropped local ICE candidate — signaling key unavailable"));
             }
 
             @Override
@@ -890,18 +939,31 @@ public class CallManager {
                 peerConnection.setLocalDescription(new SdpObserver() {
                     @Override public void onCreateSuccess(SessionDescription s) {}
                     @Override public void onSetSuccess() {
-                        repo.createCallDoc(callId, myUid, calleeId,
-                                video ? "video" : "voice", sdp.description, chatIdForCall,
-                                new CallSignalRepository.OnCompleteCallback() {
-                                    @Override public void onSuccess() {
-                                        listenForAnswer();
-                                        listenForCalleeCandidates();
-                                    }
-                                    @Override public void onFailure(Exception e) {
-                                        setState(CallState.FAILED);
-                                        if (listener != null) listener.onError("Failed to create call: " + e.getMessage());
-                                    }
-                                });
+                        withSignalingKey(key -> {
+                            String encryptedOffer;
+                            try {
+                                encryptedOffer = CallSignalingCrypto.encrypt(
+                                        key, callId, myUid, calleeId,
+                                        CallSignalingCrypto.ROLE_OFFER, sdp.description);
+                            } catch (Exception ex) {
+                                Log.e(TAG, "Failed encrypting SDP offer ("
+                                        + com.duoshield.app.util.LogRedact.error(ex) + ")");
+                                failSignalingCrypto("Unable to establish encrypted call signaling");
+                                return;
+                            }
+                            repo.createCallDoc(callId, myUid, calleeId,
+                                    video ? "video" : "voice", encryptedOffer, chatIdForCall,
+                                    new CallSignalRepository.OnCompleteCallback() {
+                                        @Override public void onSuccess() {
+                                            listenForAnswer();
+                                            listenForCalleeCandidates();
+                                        }
+                                        @Override public void onFailure(Exception e) {
+                                            setState(CallState.FAILED);
+                                            if (listener != null) listener.onError("Failed to create call: " + e.getMessage());
+                                        }
+                                    });
+                        }, () -> failSignalingCrypto("Unable to establish encrypted call signaling"));
                     }
                     @Override public void onCreateFailure(String s) {}
                     @Override public void onSetFailure(String s) {
@@ -930,6 +992,14 @@ public class CallManager {
             }
             String status = snap.getString("status");
 
+            if ("busy".equals(status)) {
+                CallListener l = listener;
+                if (l != null) mainHandler.post(l::onCallBusy);
+                setState(CallState.ENDED);
+                cleanup(true);
+                return;
+            }
+
             if ("declined".equals(status) || "ended".equals(status)
                     || "missed".equals(status) || "timeout".equals(status)) {
                 setState(CallState.ENDED);
@@ -939,54 +1009,63 @@ public class CallManager {
 
             // Shared call-start anchor + server clock probe (see requestTimerAnchor()).
             handleTimerAnchor(snap);
+            handleRemoteCameraState(snap);
 
-            // Callee wrote a restart offer into the doc — apply it.
-            Object restartObj = snap.get("restartOffer");
-            if (restartObj instanceof java.util.Map && remoteDescSet && peerConnection != null) {
-                @SuppressWarnings("unchecked")
-                java.util.Map<String, Object> restartOffer =
-                        (java.util.Map<String, Object>) restartObj;
-                String restartSdp = (String) restartOffer.get("sdp");
-                // Only process once — check if this is newer than what we have.
-                String marker = restartOffer.get("ts") != null
-                        ? restartOffer.get("ts").toString() : "";
-                if (restartSdp != null && !restartSdp.isEmpty()
-                        && !restartSdp.equals(lastRestartOfferSdp)) {
-                    lastRestartOfferSdp = restartSdp;
-                    SessionDescription restartDesc =
-                            new SessionDescription(SessionDescription.Type.OFFER, restartSdp);
-                    peerConnection.setRemoteDescription(new SdpObserver() {
-                        @Override public void onCreateSuccess(SessionDescription s) {}
-                        @Override public void onSetSuccess() { createAnswer(); }
-                        @Override public void onCreateFailure(String s) {}
-                        @Override public void onSetFailure(String s) {
-                            Log.w(TAG, "ICE restart setRemoteDesc (caller→callee) failed");
-                        }
-                    }, restartDesc);
-                }
+            // Callee requested an ICE restart — push a fresh encrypted restart offer.
+            if (Boolean.TRUE.equals(snap.get("iceRestartRequested")) && remoteDescSet
+                    && peerConnection != null && isCaller) {
+                repo.clearIceRestartFlag(callId);
+                iceRestartHandler.post(iceRestartRunnable);
             }
 
-            if (remoteDescSet) return;
+            if (answerProcessing) return;
             Object answerObj = snap.get("answer");
             if (!(answerObj instanceof java.util.Map)) return;
             @SuppressWarnings("unchecked")
             java.util.Map<String, Object> answer = (java.util.Map<String, Object>) answerObj;
-            String sdp = (String) answer.get("sdp");
-            if (sdp == null || sdp.isEmpty()) return;
+            String wireSdp = (String) answer.get("sdp");
+            if (wireSdp == null || wireSdp.isEmpty() || wireSdp.equals(lastAnswerSdp)) return;
 
-            remoteDescSet = true;
-            setState(CallState.CONNECTING);
-            SessionDescription remoteSdp = new SessionDescription(SessionDescription.Type.ANSWER, sdp);
-            peerConnection.setRemoteDescription(new SdpObserver() {
-                @Override public void onCreateSuccess(SessionDescription s) {}
-                @Override public void onSetSuccess() {
-                    drainPendingCandidates();
+            if (!CallSignalingCrypto.isEncrypted(wireSdp)) {
+                Log.e(TAG, "Rejected unencrypted SDP answer");
+                failSignalingCrypto("Call encryption verification failed");
+                return;
+            }
+            answerProcessing = true;
+            lastAnswerSdp = wireSdp;
+            withSignalingKey(key -> {
+                answerProcessing = false;
+                if (peerConnection == null || currentState == CallState.ENDED
+                        || currentState == CallState.FAILED) return;
+                String plainAnswer;
+                try {
+                    plainAnswer = CallSignalingCrypto.decrypt(
+                            key, callId, callerUid(), calleeUid(),
+                            CallSignalingCrypto.ROLE_ANSWER, wireSdp);
+                } catch (Exception ex) {
+                    Log.e(TAG, "SDP answer decryption failed ("
+                            + com.duoshield.app.util.LogRedact.error(ex) + ")");
+                    failSignalingCrypto("Call encryption verification failed");
+                    return;
                 }
-                @Override public void onCreateFailure(String s) {}
-                @Override public void onSetFailure(String s) {
-                    Log.e(TAG, "setRemoteDescription (answer) failed");
-                }
-            }, remoteSdp);
+                boolean firstAnswer = !remoteDescSet;
+                remoteDescSet = true;
+                if (firstAnswer) setState(CallState.CONNECTING);
+                SessionDescription remoteSdp = new SessionDescription(SessionDescription.Type.ANSWER, plainAnswer);
+                peerConnection.setRemoteDescription(new SdpObserver() {
+                    @Override public void onCreateSuccess(SessionDescription s) {}
+                    @Override public void onSetSuccess() {
+                        drainPendingCandidates();
+                    }
+                    @Override public void onCreateFailure(String s) {}
+                    @Override public void onSetFailure(String s) {
+                        Log.e(TAG, "setRemoteDescription (answer) failed");
+                    }
+                }, remoteSdp);
+            }, () -> {
+                answerProcessing = false;
+                failSignalingCrypto("Call encryption verification failed");
+            });
         });
     }
 
@@ -1017,22 +1096,42 @@ public class CallManager {
             if (!(offerObj instanceof java.util.Map)) return;
             @SuppressWarnings("unchecked")
             java.util.Map<String, Object> offer = (java.util.Map<String, Object>) offerObj;
-            String offerSdp = (String) offer.get("sdp");
-            if (offerSdp == null) return;
+            String wireOfferSdp = (String) offer.get("sdp");
+            if (wireOfferSdp == null || wireOfferSdp.isEmpty()) return;
 
-            SessionDescription remoteSdp = new SessionDescription(SessionDescription.Type.OFFER, offerSdp);
-            peerConnection.setRemoteDescription(new SdpObserver() {
-                @Override public void onCreateSuccess(SessionDescription s) {}
-                @Override public void onSetSuccess() {
-                    remoteDescSet = true;
-                    drainPendingCandidates();
-                    createAnswer();
+            if (!CallSignalingCrypto.isEncrypted(wireOfferSdp)) {
+                Log.e(TAG, "Rejected unencrypted SDP offer");
+                failSignalingCrypto("Call encryption verification failed");
+                return;
+            }
+            withSignalingKey(key -> {
+                if (peerConnection == null || currentState == CallState.ENDED
+                        || currentState == CallState.FAILED) return;
+                String plainOffer;
+                try {
+                    plainOffer = CallSignalingCrypto.decrypt(
+                            key, callId, callerUid(), calleeUid(),
+                            CallSignalingCrypto.ROLE_OFFER, wireOfferSdp);
+                } catch (Exception ex) {
+                    Log.e(TAG, "SDP offer decryption failed ("
+                            + com.duoshield.app.util.LogRedact.error(ex) + ")");
+                    failSignalingCrypto("Call encryption verification failed");
+                    return;
                 }
-                @Override public void onCreateFailure(String s) {}
-                @Override public void onSetFailure(String s) {
-                    Log.e(TAG, "setRemoteDescription (offer) failed");
-                }
-            }, remoteSdp);
+                SessionDescription remoteSdp = new SessionDescription(SessionDescription.Type.OFFER, plainOffer);
+                peerConnection.setRemoteDescription(new SdpObserver() {
+                    @Override public void onCreateSuccess(SessionDescription s) {}
+                    @Override public void onSetSuccess() {
+                        remoteDescSet = true;
+                        drainPendingCandidates();
+                        createAnswer();
+                    }
+                    @Override public void onCreateFailure(String s) {}
+                    @Override public void onSetFailure(String s) {
+                        Log.e(TAG, "setRemoteDescription (offer) failed");
+                    }
+                }, remoteSdp);
+            }, () -> failSignalingCrypto("Call encryption verification failed"));
         });
 
         listenForCallerCandidates();
@@ -1180,7 +1279,18 @@ public class CallManager {
                 peerConnection.setLocalDescription(new SdpObserver() {
                     @Override public void onCreateSuccess(SessionDescription s) {}
                     @Override public void onSetSuccess() {
-                        repo.writeAnswer(callId, sdp.description, null);
+                        withSignalingKey(key -> {
+                            try {
+                                String encryptedAnswer = CallSignalingCrypto.encrypt(
+                                        key, callId, callerUid(), calleeUid(),
+                                        CallSignalingCrypto.ROLE_ANSWER, sdp.description);
+                                repo.writeAnswer(callId, encryptedAnswer, null);
+                            } catch (Exception ex) {
+                                Log.e(TAG, "Failed encrypting SDP answer ("
+                                        + com.duoshield.app.util.LogRedact.error(ex) + ")");
+                                failSignalingCrypto("Unable to establish encrypted call signaling");
+                            }
+                        }, () -> failSignalingCrypto("Unable to establish encrypted call signaling"));
                     }
                     @Override public void onCreateFailure(String s) {}
                     @Override public void onSetFailure(String s) {
@@ -1215,16 +1325,50 @@ public class CallManager {
 
             // Shared call-start anchor + server clock probe (see requestTimerAnchor()).
             handleTimerAnchor(snap);
+            handleRemoteCameraState(snap);
 
-            // Caller requested an ICE restart — create a new answer.
-            Object restartFlagObj = snap.get("iceRestartRequested");
-            if (Boolean.TRUE.equals(restartFlagObj) && remoteDescSet
+            // Caller wrote an encrypted ICE-restart offer — decrypt, apply, and answer it.
+            Object restartObj = snap.get("restartOffer");
+            if (restartObj instanceof java.util.Map && remoteDescSet
                     && peerConnection != null && !isCaller) {
-                // Clear the flag so we don't re-trigger on the same event.
-                repo.clearIceRestartFlag(callId);
-                // The caller will push a new offer via restartOffer field; handled in answer path.
-                // For callee, just trigger a new answer from whatever offer the caller updates.
-                Log.d(TAG, "Callee received ICE restart request from caller");
+                @SuppressWarnings("unchecked")
+                java.util.Map<String, Object> restartOffer =
+                        (java.util.Map<String, Object>) restartObj;
+                String wireRestart = (String) restartOffer.get("sdp");
+                if (wireRestart != null && !wireRestart.isEmpty()
+                        && !wireRestart.equals(lastRestartOfferSdp)) {
+                    lastRestartOfferSdp = wireRestart;
+                    if (!CallSignalingCrypto.isEncrypted(wireRestart)) {
+                        Log.e(TAG, "Rejected unencrypted ICE restart offer");
+                        failSignalingCrypto("Call encryption verification failed");
+                        return;
+                    }
+                    withSignalingKey(key -> {
+                        if (peerConnection == null || currentState == CallState.ENDED
+                                || currentState == CallState.FAILED) return;
+                        String plainRestart;
+                        try {
+                            plainRestart = CallSignalingCrypto.decrypt(
+                                    key, callId, callerUid(), calleeUid(),
+                                    CallSignalingCrypto.ROLE_RESTART_OFFER, wireRestart);
+                        } catch (Exception ex) {
+                            Log.e(TAG, "ICE restart offer decryption failed ("
+                                    + com.duoshield.app.util.LogRedact.error(ex) + ")");
+                            failSignalingCrypto("Call encryption verification failed");
+                            return;
+                        }
+                        SessionDescription restartDesc =
+                                new SessionDescription(SessionDescription.Type.OFFER, plainRestart);
+                        peerConnection.setRemoteDescription(new SdpObserver() {
+                            @Override public void onCreateSuccess(SessionDescription s) {}
+                            @Override public void onSetSuccess() { createAnswer(); }
+                            @Override public void onCreateFailure(String s) {}
+                            @Override public void onSetFailure(String s) {
+                                Log.w(TAG, "ICE restart setRemoteDesc (callee) failed");
+                            }
+                        }, restartDesc);
+                    }, () -> failSignalingCrypto("Call encryption verification failed"));
+                }
             }
         });
     }
@@ -1252,26 +1396,51 @@ public class CallManager {
     }
 
     private void addRemoteCandidate(DocumentSnapshot doc) {
-        String candidateSdp = doc.getString("candidate");
+        String wireCandidate = doc.getString("candidate");
         String sdpMid = doc.getString("sdpMid");
         Long sdpMLineIndexLong = doc.getLong("sdpMLineIndex");
-        if (candidateSdp == null || sdpMid == null || sdpMLineIndexLong == null) return;
-        int sdpMLineIndex = sdpMLineIndexLong.intValue();
-
-        IceCandidate candidate = new IceCandidate(sdpMid, sdpMLineIndex, candidateSdp);
-        if (remoteDescSet && peerConnection != null) {
-            peerConnection.addIceCandidate(candidate);
-        } else {
-            pendingCandidates.add(candidate);
+        if (wireCandidate == null || sdpMid == null || sdpMLineIndexLong == null) return;
+        if (!CallSignalingCrypto.isEncrypted(wireCandidate)) {
+            Log.w(TAG, "Rejected unencrypted remote ICE candidate");
+            return;
         }
+        final int sdpMLineIndex = sdpMLineIndexLong.intValue();
+        final boolean fromCaller = !isCaller;
+        final String cid = callId;
+        withSignalingKey(key -> {
+            if (currentState == CallState.ENDED || currentState == CallState.FAILED) return;
+            String plainCandidate;
+            try {
+                plainCandidate = CallSignalingCrypto.decryptIceCandidate(
+                        key, cid, callerUid(), calleeUid(), fromCaller,
+                        wireCandidate, sdpMid, sdpMLineIndex);
+            } catch (Exception ex) {
+                Log.w(TAG, "Rejected remote ICE candidate with invalid auth tag ("
+                        + com.duoshield.app.util.LogRedact.error(ex) + ")");
+                return;
+            }
+            IceCandidate candidate = new IceCandidate(sdpMid, sdpMLineIndex, plainCandidate);
+            synchronized (pendingCandidates) {
+                if (remoteDescSet && peerConnection != null) {
+                    peerConnection.addIceCandidate(candidate);
+                } else {
+                    pendingCandidates.add(candidate);
+                }
+            }
+        }, () -> Log.w(TAG, "Dropped remote ICE candidate — signaling key unavailable"));
     }
 
     private void drainPendingCandidates() {
         if (peerConnection == null) return;
-        for (IceCandidate c : pendingCandidates) {
-            peerConnection.addIceCandidate(c);
+        List<IceCandidate> toAdd;
+        synchronized (pendingCandidates) {
+            if (pendingCandidates.isEmpty()) return;
+            toAdd = new ArrayList<>(pendingCandidates);
+            pendingCandidates.clear();
         }
-        pendingCandidates.clear();
+        for (IceCandidate c : toAdd) {
+            if (peerConnection != null) peerConnection.addIceCandidate(c);
+        }
     }
 
     // ─── Controls ────────────────────────────────────────────────────────────
@@ -1345,6 +1514,25 @@ public class CallManager {
                 else videoCapturer.stopCapture();
             } catch (Exception e) {
                 Log.w(TAG, "Camera toggle failed: " + com.duoshield.app.util.LogRedact.error(e));
+            }
+        }
+        if (callId != null && !callId.isEmpty()) {
+            repo.writeVideoMuted(callId, isCaller, !enabled);
+        }
+    }
+
+    /** True when the remote peer has signaled that their camera is turned off. */
+    public boolean isRemoteCameraOff() { return remoteCameraOff; }
+
+    private void handleRemoteCameraState(DocumentSnapshot snap) {
+        String field = CallSessionPolicy.remoteVideoMutedField(isCaller);
+        boolean muted = Boolean.TRUE.equals(snap.getBoolean(field));
+        if (muted != remoteCameraOff) {
+            remoteCameraOff = muted;
+            CallListener l = listener;
+            if (l != null) {
+                boolean enabled = !muted;
+                mainHandler.post(() -> l.onRemoteCameraChanged(enabled));
             }
         }
     }
@@ -1437,11 +1625,27 @@ public class CallManager {
         if (remoteCandidateListener != null) { remoteCandidateListener.remove(); remoteCandidateListener = null; }
         if (!releasePc) return;
 
+        synchronized (signalingKeyLock) {
+            cleanedUp = true;
+            signalingKeyResolving = false;
+            signalingKeyWaiters.clear();
+        }
+
         // Stop handing these tracks out before they are disposed below — a secondary screen
         // that renders a disposed track crashes in native code.
         if (active == this) active = null;
         remoteVideoTrack = null;
         remoteAudioTrack = null;
+        remoteCameraOff = false;
+        answerProcessing = false;
+        lastAnswerSdp = null;
+        lastRestartOfferSdp = null;
+        synchronized (pendingCandidates) {
+            pendingCandidates.clear();
+        }
+        byte[] k = signalingKey;
+        signalingKey = null;
+        if (k != null) Arrays.fill(k, (byte) 0);
 
         try {
             if (videoCapturer != null) { videoCapturer.stopCapture(); videoCapturer.dispose(); videoCapturer = null; }
@@ -1489,6 +1693,89 @@ public class CallManager {
     }
 
     public CallState getCurrentState() { return currentState; }
+
+    // ── E2EE SDP signaling key helpers ────────────────────────────────────────
+
+    private String callerUid() { return isCaller ? myUid : partnerUid; }
+    private String calleeUid() { return isCaller ? partnerUid : myUid; }
+
+    private interface KeyConsumer {
+        void accept(byte[] key);
+    }
+
+    private static final class KeyWaiter {
+        final KeyConsumer onReady;
+        final Runnable onUnavailable;
+        KeyWaiter(KeyConsumer onReady, Runnable onUnavailable) {
+            this.onReady = onReady;
+            this.onUnavailable = onUnavailable;
+        }
+    }
+
+    private void withSignalingKey(KeyConsumer onReady, Runnable onUnavailable) {
+        if (cleanedUp) {
+            onUnavailable.run();
+            return;
+        }
+        byte[] cached = signalingKey;
+        if (cached != null) {
+            onReady.accept(cached);
+            return;
+        }
+        boolean startResolve;
+        synchronized (signalingKeyLock) {
+            if (signalingKey != null) {
+                cached = signalingKey;
+                startResolve = false;
+            } else {
+                signalingKeyWaiters.add(new KeyWaiter(onReady, onUnavailable));
+                startResolve = !signalingKeyResolving;
+                signalingKeyResolving = true;
+            }
+        }
+        if (cached != null) {
+            onReady.accept(cached);
+            return;
+        }
+        if (!startResolve) return;
+        CallSignalingCrypto.resolveKeyAsync(context, partnerUid, callId,
+                new CallSignalingCrypto.KeyCallback() {
+                    @Override public void onKeyReady(byte[] key) {
+                        List<KeyWaiter> waiters;
+                        synchronized (signalingKeyLock) {
+                            if (cleanedUp) {
+                                Arrays.fill(key, (byte) 0);
+                                signalingKeyResolving = false;
+                                signalingKeyWaiters.clear();
+                                return;
+                            }
+                            signalingKey = key;
+                            signalingKeyResolving = false;
+                            waiters = new ArrayList<>(signalingKeyWaiters);
+                            signalingKeyWaiters.clear();
+                        }
+                        for (KeyWaiter w : waiters) w.onReady.accept(key);
+                    }
+                    @Override public void onKeyUnavailable() {
+                        List<KeyWaiter> waiters;
+                        synchronized (signalingKeyLock) {
+                            signalingKeyResolving = false;
+                            waiters = new ArrayList<>(signalingKeyWaiters);
+                            signalingKeyWaiters.clear();
+                        }
+                        for (KeyWaiter w : waiters) w.onUnavailable.run();
+                    }
+                });
+    }
+
+    private void failSignalingCrypto(String userMessage) {
+        if (listener != null) {
+            CallListener l = listener;
+            mainHandler.post(() -> l.onError(userMessage));
+        }
+        setState(CallState.FAILED);
+        cleanup(true);
+    }
 
     // ── Synced duration timer ──────────────────────��──────────────────────────
 

@@ -103,4 +103,42 @@ public class CallSessionPolicyTest {
         assertTrue(CallPip.cropToPipAspect(10, 10, 50, 10) == null);
         assertTrue(CallPip.cropToPipAspect(50, 50, 10, 10) == null);
     }
+
+    // ── shouldRejectAsBusy ───────────────────────────────────────────────────
+
+    @Test public void busyRejection_onlyWhenActiveCallHasDifferentId() {
+        assertTrue(CallSessionPolicy.shouldRejectAsBusy(true, "call-1", "call-2"));
+        assertTrue(CallSessionPolicy.shouldRejectAsBusy(true, null, "call-2"));
+        assertFalse("same call re-delivered via FCM must not be rejected as busy",
+                CallSessionPolicy.shouldRejectAsBusy(true, "call-1", "call-1"));
+        assertFalse("no active call",
+                CallSessionPolicy.shouldRejectAsBusy(false, "call-1", "call-2"));
+        assertFalse("null or empty incoming callId",
+                CallSessionPolicy.shouldRejectAsBusy(true, "call-1", null));
+        assertFalse("empty incoming callId",
+                CallSessionPolicy.shouldRejectAsBusy(true, "call-1", ""));
+    }
+
+    // ── remote camera visibility & Firestore field symmetry ──────────────────
+
+    @Test public void remoteVideoVisibility_hidesWhenRemoteCameraOff() {
+        assertTrue(CallSessionPolicy.shouldShowRemoteVideo(true, false));
+        assertFalse("partner turned camera off",
+                CallSessionPolicy.shouldShowRemoteVideo(true, true));
+        assertFalse("no remote video track yet",
+                CallSessionPolicy.shouldShowRemoteVideo(false, false));
+        assertFalse("neither track nor camera",
+                CallSessionPolicy.shouldShowRemoteVideo(false, true));
+    }
+
+    @Test public void videoMutedFields_callerAndCalleeAreSymmetric() {
+        assertEquals("callerVideoMuted", CallSessionPolicy.localVideoMutedField(true));
+        assertEquals("calleeVideoMuted", CallSessionPolicy.remoteVideoMutedField(true));
+        assertEquals("calleeVideoMuted", CallSessionPolicy.localVideoMutedField(false));
+        assertEquals("callerVideoMuted", CallSessionPolicy.remoteVideoMutedField(false));
+        assertEquals(CallSessionPolicy.localVideoMutedField(true),
+                CallSessionPolicy.remoteVideoMutedField(false));
+        assertEquals(CallSessionPolicy.localVideoMutedField(false),
+                CallSessionPolicy.remoteVideoMutedField(true));
+    }
 }
