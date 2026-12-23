@@ -1,15 +1,18 @@
 package com.duoshield.app.call;
 
+import android.Manifest;
 import android.app.Notification;
 import android.app.PendingIntent;
 import android.app.Service;
 import android.content.Intent;
+import android.content.pm.PackageManager;
 import android.os.Build;
 import android.os.IBinder;
 import android.util.Log;
 
 import androidx.annotation.Nullable;
 import androidx.core.app.NotificationCompat;
+import androidx.core.content.ContextCompat;
 
 import com.duoshield.app.R;
 import com.duoshield.app.notifications.NotificationHelper;
@@ -91,10 +94,13 @@ public class CallForegroundService extends Service {
         }
 
         // ── ACTION_START ──────────────────────────────────────────────────────
-        // If the call already ended before this delayed start arrived, don't resurrect a
-        // zombie ongoing-call notification.
+        // If the call already ended before this delayed start arrived, satisfy the
+        // Android 12–14 startForegroundService() contract briefly before stopping so
+        // the OS never throws ForegroundServiceDidNotStartInTimeException.
         if (!CallSession.isLive()) {
+            NotificationHelper.createChannel(this);
             NotificationStyler.cancelAllIncomingCalls(this);
+            startForegroundSafe(buildNotification("DuoShield", null, false), false);
             stopForeground(true);
             stopSelf();
             return START_NOT_STICKY;
@@ -108,19 +114,46 @@ public class CallForegroundService extends Service {
         NotificationStyler.cancelIncomingCall(this, callId);
         Notification notification = buildNotification(partnerName, callId, isVideo);
 
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            // API 29+: declare foreground service type (microphone ± camera).
-            int serviceType = android.content.pm.ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE;
-            if (isVideo) {
-                serviceType |= android.content.pm.ServiceInfo.FOREGROUND_SERVICE_TYPE_CAMERA;
-            }
-            startForeground(NOTIFICATION_ID, notification, serviceType);
-        } else {
-            startForeground(NOTIFICATION_ID, notification);
+        if (!startForegroundSafe(notification, isVideo)) {
+            stopSelf();
+            return START_NOT_STICKY;
         }
 
         Log.d(TAG, "Foreground call service started — partner=" + partnerName + " video=" + isVideo);
         return START_NOT_STICKY;
+    }
+
+    private boolean startForegroundSafe(Notification notification, boolean isVideo) {
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                boolean hasMic = ContextCompat.checkSelfPermission(
+                        this, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED;
+                boolean hasCam = ContextCompat.checkSelfPermission(
+                        this, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED;
+                int serviceType = 0;
+                if (hasMic) {
+                    serviceType |= android.content.pm.ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE;
+                }
+                if (isVideo && hasCam) {
+                    serviceType |= android.content.pm.ServiceInfo.FOREGROUND_SERVICE_TYPE_CAMERA;
+                }
+                if (serviceType == 0) {
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+                        Log.w(TAG, "Skipping foreground start — mic/camera permissions missing");
+                        return false;
+                    }
+                    startForeground(NOTIFICATION_ID, notification);
+                } else {
+                    startForeground(NOTIFICATION_ID, notification, serviceType);
+                }
+            } else {
+                startForeground(NOTIFICATION_ID, notification);
+            }
+            return true;
+        } catch (SecurityException e) {
+            Log.w(TAG, "startForeground rejected by OS (" + com.duoshield.app.util.LogRedact.error(e) + ")");
+            return false;
+        }
     }
 
     // ── Notification builder ──────────────────────────────────────────────────

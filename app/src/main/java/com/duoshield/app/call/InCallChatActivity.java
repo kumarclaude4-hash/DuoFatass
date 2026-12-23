@@ -521,7 +521,7 @@ public class InCallChatActivity extends AppCompatActivity {
         attachPipSink(false, remote);
 
         // Role never changes: local is mirrored on the left, partner is unmirrored on the right.
-        pipVideoView.setMirror(true);
+        pipVideoView.setMirror(call.isFrontCamera());
         pipSelfVideoView.setMirror(false);
         pipContainer.setVisibility(View.VISIBLE);
 
