@@ -1,6 +1,9 @@
 package com.duoshield.app.crypto;
 
 import org.junit.Test;
+import org.junit.runner.RunWith;
+import org.robolectric.RobolectricTestRunner;
+import org.robolectric.annotation.Config;
 
 import java.nio.charset.StandardCharsets;
 
@@ -10,6 +13,8 @@ import static org.junit.Assert.assertTrue;
 import static org.junit.Assert.fail;
 
 /** Unit tests for {@link SealedSenderEnvelope}. */
+@RunWith(RobolectricTestRunner.class)
+@Config(manifest = Config.NONE, sdk = 33)
 public class SealedSenderEnvelopeTest {
 
     private static final byte[] SHARED_SECRET =

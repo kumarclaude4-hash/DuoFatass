@@ -62,9 +62,9 @@ public class S319ManifestTest {
 
     /**
      * S08-M2: file_paths.xml may expose only the two narrowly scoped roots
-     * used by the app: shared/ for media sharing and updates/ under the app's
-     * external-files directory for the verified APK installer handoff. It must
-     * not declare either external-storage root or an unscoped "." root.
+     * used by the app: shared/ under cache for media sharing and updates/ under
+     * the app's private internal files directory for the verified APK installer
+     * handoff. It must not declare any external-storage root or an unscoped "." root.
      */
     @Test
     public void filePaths_declaresOnlyScopedSharedCacheRoot() throws Exception {
@@ -92,12 +92,13 @@ public class S319ManifestTest {
         assertEquals("cache-path", sharedPath.getTagName());
         assertEquals("shared/", sharedPath.getAttribute("path"));
         assertNotNull(updatesPath);
-        assertEquals("external-files-path", updatesPath.getTagName());
+        assertEquals("files-path", updatesPath.getTagName());
         assertEquals("updates/", updatesPath.getAttribute("path"));
 
-        // Explicitly reject the external-cache and unscoped files roots.
+        // Explicitly reject external-storage roots (updates/ now lives in private internal storage).
         assertEquals(0, root.getElementsByTagName("external-cache-path").getLength());
-        assertEquals(0, root.getElementsByTagName("files-path").getLength());
+        assertEquals(0, root.getElementsByTagName("external-files-path").getLength());
+        assertEquals(0, root.getElementsByTagName("external-path").getLength());
     }
 
     // ── file lookup / parsing ────────────────────────────────────────────
