@@ -1301,6 +1301,7 @@ public class MessageAdapter extends RecyclerView.Adapter<RecyclerView.ViewHolder
                         intent.putExtra(com.duoshield.app.MediaViewerActivity.EXTRA_SENDER_NAME, albumSender);
                         intent.putExtra(com.duoshield.app.MediaViewerActivity.EXTRA_TIMESTAMP, albumTs);
                         intent.putExtra(com.duoshield.app.MediaViewerActivity.EXTRA_CAPTION, albumCaption);
+                        addViewerContext(intent, msg);
                     } else {
                         intent = new Intent(ctx, com.duoshield.app.FullScreenImageActivity.class);
                         intent.putExtra(com.duoshield.app.FullScreenImageActivity.EXTRA_URL, finalUrl);

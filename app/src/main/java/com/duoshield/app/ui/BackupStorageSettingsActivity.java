@@ -185,7 +185,8 @@ public class BackupStorageSettingsActivity extends BaseActivity {
                     // Critical: backup hasn't run in over a week
                     long days = ageMs / (24L * 60 * 60 * 1000);
                     tvBackupHealth.setVisibility(View.VISIBLE);
-                    tvBackupHealth.setText("⚠ No backup in " + days + " day"
+                    setHealthIcon(tvBackupHealth, R.drawable.ic_warning, 0xFFD96A7C);
+                    tvBackupHealth.setText("No backup in " + days + " day"
                             + (days == 1 ? "" : "s") + " — tap Sync now");
                     tvBackupHealth.setTextColor(0xFFD96A7C); // red
 
@@ -196,18 +197,22 @@ public class BackupStorageSettingsActivity extends BaseActivity {
                             ? (hours / 24) + " day" + (hours / 24 == 1 ? "" : "s") + " ago"
                             : hours + " hour" + (hours == 1 ? "" : "s") + " ago";
                     tvBackupHealth.setVisibility(View.VISIBLE);
-                    tvBackupHealth.setText("⚠ Last backup " + ago + " — tap Sync now");
+                    setHealthIcon(tvBackupHealth, R.drawable.ic_warning, 0xFFE7B15D);
+                    tvBackupHealth.setText("Last backup " + ago + " — tap Sync now");
                     tvBackupHealth.setTextColor(0xFFE7B15D); // amber
 
                 } else if (unsynced < 0) {
+                    tvBackupHealth.setCompoundDrawablesRelative(null, null, null, null);
                     tvBackupHealth.setVisibility(View.GONE);
 
                 } else if (unsynced == 0) {
                     tvBackupHealth.setVisibility(View.VISIBLE);
-                    tvBackupHealth.setText("✓ All messages backed up");
+                    setHealthIcon(tvBackupHealth, R.drawable.ic_check, 0xFF6BBF8A);
+                    tvBackupHealth.setText("All messages backed up");
                     tvBackupHealth.setTextColor(0xFF6BBF8A); // green
 
                 } else {
+                    tvBackupHealth.setCompoundDrawablesRelative(null, null, null, null);
                     tvBackupHealth.setVisibility(View.VISIBLE);
                     tvBackupHealth.setText(unsynced + " message"
                             + (unsynced == 1 ? "" : "s") + " pending sync");
@@ -221,5 +226,20 @@ public class BackupStorageSettingsActivity extends BaseActivity {
     protected void onDestroy() {
         super.onDestroy();
         if (!bgExecutor.isShutdown()) bgExecutor.shutdown();
+    }
+
+    /** UX-5: attach a tinted vector icon instead of raw emoji in backup health status. */
+    private void setHealthIcon(TextView tv, int drawableRes, int tintColor) {
+        android.graphics.drawable.Drawable d =
+                androidx.core.content.ContextCompat.getDrawable(this, drawableRes);
+        if (d != null) {
+            d = d.mutate();
+            int sz = (int) (15 * getResources().getDisplayMetrics().density);
+            d.setBounds(0, 0, sz, sz);
+            d.setTint(tintColor);
+            tv.setCompoundDrawablePadding(
+                    (int) (6 * getResources().getDisplayMetrics().density));
+            tv.setCompoundDrawablesRelative(d, null, null, null);
+        }
     }
 }

@@ -14,5 +14,5 @@
 -->
 <paths>
     <cache-path name="shared" path="shared/" />
-    <external-files-path name="updates" path="updates/" />
+    <files-path name="updates" path="updates/" />
 </paths>

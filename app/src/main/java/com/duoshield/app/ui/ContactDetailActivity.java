@@ -14,9 +14,14 @@ import androidx.core.content.ContextCompat;
 import androidx.recyclerview.widget.LinearLayoutManager;
 import androidx.recyclerview.widget.RecyclerView;
 
+import android.content.res.ColorStateList;
+import android.widget.ImageView;
+
 import com.duoshield.app.BaseActivity;
 import com.duoshield.app.ChatMediaActivity;
+import com.duoshield.app.KeyFingerprintActivity;
 import com.duoshield.app.R;
+import com.duoshield.app.util.VerificationStore;
 import com.duoshield.app.call.CallActivity;
 import com.duoshield.app.call.CallHistoryAdapter;
 import com.duoshield.app.db.AppDatabase;
@@ -97,6 +102,18 @@ public class ContactDetailActivity extends BaseActivity {
         MaterialButton btnVideoCall = findViewById(R.id.btnVideoCall);
         btnVideoCall.setOnClickListener(v -> requestCallPermissions(true));
 
+        // UX-1: surface durable safety-number verification status and link directly to verification.
+        View verifiedBadge = findViewById(R.id.contactVerifiedBadge);
+        if (verifiedBadge != null && partnerUid != null) {
+            verifiedBadge.setOnClickListener(v -> {
+                Intent i = new Intent(this, KeyFingerprintActivity.class);
+                i.putExtra("partner_uid", finalPartnerUid);
+                i.putExtra("clear_safety_num_on_match", true);
+                startActivity(i);
+            });
+            renderVerificationBadge();
+        }
+
         executor = Executors.newSingleThreadExecutor();
 
         if (partnerUid != null) {
@@ -104,6 +121,60 @@ public class ContactDetailActivity extends BaseActivity {
         } else {
             showEmptyStats();
         }
+    }
+
+    @Override
+    protected void onResume() {
+        super.onResume();
+        renderVerificationBadge();
+    }
+
+    private void renderVerificationBadge() {
+        View badge = findViewById(R.id.contactVerifiedBadge);
+        ImageView iv = findViewById(R.id.ivContactVerifiedBadge);
+        TextView tv = findViewById(R.id.tvContactVerifiedBadge);
+        if (badge == null || tv == null) return;
+        if (pendingPartnerUid == null) {
+            badge.setVisibility(View.GONE);
+            return;
+        }
+        badge.setVisibility(View.VISIBLE);
+        boolean mismatch = VerificationStore.isMismatch(this, pendingPartnerUid);
+        boolean changed  = VerificationStore.isSafetyNumberChanged(this, pendingPartnerUid);
+        boolean verified = !changed && VerificationStore.isVerified(this, pendingPartnerUid);
+
+        int color;
+        int bg;
+        String label;
+        if (mismatch) {
+            color = ContextCompat.getColor(this, R.color.ds_danger);
+            bg    = ContextCompat.getColor(this, R.color.ds_unverified_bg);
+            label = getString(R.string.verify_state_mismatch);
+        } else if (changed) {
+            color = ContextCompat.getColor(this, R.color.ds_warning);
+            bg    = ContextCompat.getColor(this, R.color.ds_unverified_bg);
+            label = getString(R.string.verify_state_needs_attention);
+        } else if (verified) {
+            color = ContextCompat.getColor(this, R.color.ds_verified);
+            bg    = ContextCompat.getColor(this, R.color.ds_verified_bg);
+            String on = VerificationStore.formatVerifiedOn(this, pendingPartnerUid);
+            label = on != null
+                    ? getString(R.string.verify_state_verified_on, on)
+                    : getString(R.string.verify_state_verified);
+        } else {
+            color = ContextCompat.getColor(this, R.color.ds_unverified);
+            bg    = ContextCompat.getColor(this, R.color.ds_unverified_bg);
+            label = getString(R.string.verify_state_tap_to_verify);
+        }
+        tv.setText(label);
+        tv.setTextColor(color);
+        if (iv != null) {
+            iv.setImageResource(verified ? R.drawable.ic_verified_shield : R.drawable.ic_warning);
+            iv.setImageTintList(ColorStateList.valueOf(color));
+            iv.setVisibility(verified || changed ? View.VISIBLE : View.GONE);
+        }
+        badge.setBackgroundTintList(ColorStateList.valueOf(bg));
+        badge.setContentDescription(label);
     }
 
     private void loadStats(String partnerUid) {

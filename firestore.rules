@@ -18,7 +18,7 @@ service cloud.firestore {
     // Users: anyone authenticated can read (needed for ECDH key exchange,
     // partner display info, FCM token delivery). Only the owner can write.
     match /users/{uid} {
-      allow read:  if request.auth != null;
+      allow read:  if request.auth != null && accountNotLocked(request.auth.uid);
 
       // S01-L2: `write` (create+update+delete) let the owner put arbitrary
       // fields/values into a doc every authenticated user can read (the line
@@ -32,6 +32,7 @@ service cloud.firestore {
       // request.resource on delete, and no client code deletes this doc) to
       // preserve prior "owner can write" semantics for that operation.
       allow create, update: if request.auth != null && request.auth.uid == uid
+                    && accountNotLocked(uid)
                     && request.resource.data.keys().hasOnly(
                          ['displayName', 'fcmToken', 'platform', 'photoUrl', 'updatedAt'])
                     && (!('displayName' in request.resource.data)
@@ -45,17 +46,19 @@ service cloud.firestore {
                             && request.resource.data.photoUrl.size() <= 2000))
                     && (!('platform' in request.resource.data)
                         || request.resource.data.platform is string);
-      allow delete: if request.auth != null && request.auth.uid == uid;
+      allow delete: if request.auth != null && request.auth.uid == uid
+                    && accountNotLocked(uid);
 
-      // public_keys subcollection: public key bundles are readable by signed-in
-      // users, but all mutations are server-mediated through authenticated
-      // /signal/* endpoints. The server uses Firestore Admin transactions to
-      // validate additions/rotations and atomically claim a single OTP key.
+      // public_keys subcollection: public key bundles are readable by signed-in,
+      // non-locked users, and ALL mutations are strictly server-mediated via
+      // authenticated /signal/* endpoints (Admin SDK). Direct client create/update/
+      // delete is hard-denied so key monotonicity, bounds, and lock checks cannot
+      // be bypassed.
       match /public_keys/{doc} {
-        allow read: if request.auth != null;
-        allow create: if request.auth != null && request.auth.uid == uid;
+        allow read: if request.auth != null && accountNotLocked(request.auth.uid);
+        allow create: if false;
         allow update: if false;
-        allow delete: if request.auth != null && request.auth.uid == uid;
+        allow delete: if false;
       }
 
       // ── Per-device push registry (S08-H5 item 4c prerequisite) ────────────
@@ -71,8 +74,10 @@ service cloud.firestore {
       // to read another account's device list (it reveals how many devices a
       // target uses and their push tokens) nor write into it.
       match /devices/{deviceId} {
-        allow read: if request.auth != null && request.auth.uid == uid;
+        allow read: if request.auth != null && request.auth.uid == uid
+                    && accountNotLocked(uid);
         allow create, update: if request.auth != null && request.auth.uid == uid
+                    && accountNotLocked(uid)
                     && request.resource.data.keys().hasOnly(
                          ['fcmToken', 'platform', 'createdAt', 'updatedAt'])
                     && request.resource.data.fcmToken is string
@@ -80,7 +85,8 @@ service cloud.firestore {
                     && (!('platform' in request.resource.data)
                         || request.resource.data.platform is string);
         // A device may retire its own registration on logout/unregister.
-        allow delete: if request.auth != null && request.auth.uid == uid;
+        allow delete: if request.auth != null && request.auth.uid == uid
+                    && accountNotLocked(uid);
       }
     }
 
@@ -127,76 +133,101 @@ service cloud.firestore {
     match /chats/{chatId} {
       allow create: if false;  // server-only via Admin SDK (/createChat endpoint)
       allow read: if request.auth != null
+                  && accountNotLocked(request.auth.uid)
                   && request.auth.uid in resource.data.participants;
       // F38 fix: prevent a participant from spoofing the partner's presence fields.
       // The participants list is immutable via client updates. Each participant may
       // update their own typing_/online_/lastSeen_/unread_ keys and shared fields
       // (disappear_ms, pinnedMessages, lastMessage, etc.), but NOT the partner's
-      // presence keys.
+      // presence keys. If acceptedBy is updated, a participant may only append
+      // their own UID once (never forge the partner's acceptance).
       allow update: if request.auth != null
+                    && accountNotLocked(request.auth.uid)
                     && request.auth.uid in resource.data.participants
                     && request.resource.data.participants == resource.data.participants
+                    && (!('acceptedBy' in request.resource.data.diff(resource.data).affectedKeys())
+                        || (request.resource.data.acceptedBy is list
+                            && (!('acceptedBy' in resource.data)
+                                ? request.resource.data.acceptedBy == [request.auth.uid]
+                                : (resource.data.acceptedBy is list
+                                   && request.resource.data.acceptedBy.hasAll(resource.data.acceptedBy)
+                                   && request.resource.data.acceptedBy.size() == resource.data.acceptedBy.size() + 1
+                                   && request.auth.uid in request.resource.data.acceptedBy
+                                   && !(request.auth.uid in resource.data.acceptedBy)))))
                     && !request.resource.data.diff(resource.data).affectedKeys().hasAny([
                          'typing_'   + otherUid(resource.data.participants, request.auth.uid),
                          'online_'   + otherUid(resource.data.participants, request.auth.uid),
                          'lastSeen_' + otherUid(resource.data.participants, request.auth.uid),
                          'unread_'   + otherUid(resource.data.participants, request.auth.uid),
-                         // S01-H3: partnerName_/partnerPhotoUrl_ INVERT the presence-key
-                         // convention. Each participant writes the key suffixed with the
-                         // PARTNER's uid — it carries their OWN name/photo for the partner
-                         // to render (SettingsActivity.propagateName/propagatePhoto →
-                         // update("partnerName_" + partnerUid, myName); read back by the
-                         // partner at "partnerName_" + myUid in ConversationListActivity).
-                         // So the field a participant must NOT touch is the one suffixed
-                         // with their OWN uid: that slot is owned by the partner and this
-                         // client only ever reads it. Without these two entries a
-                         // participant could overwrite the partner-controlled display name
-                         // and avatar shown in their own conversation list (spoofing).
                          'partnerName_'     + request.auth.uid,
                          'partnerPhotoUrl_' + request.auth.uid
                        ]);
 
       match /messages/{msgId} {
-        // F19/F21 fix: split the monolithic write rule into scoped create/update/delete.
         allow read: if request.auth != null
+                    && accountNotLocked(request.auth.uid)
                     && request.auth.uid in
                        get(/databases/$(database)/documents/chats/$(chatId)).data.participants;
-        // create: the writer must be the declared sender and the message must be encrypted.
+        // create: writer must be the declared sender, message must be encrypted,
+        // keys are allow-listed, and text ciphertext is size-capped (<100 KB).
         allow create: if request.auth != null
+                      && accountNotLocked(request.auth.uid)
                       && request.auth.uid in
                          get(/databases/$(database)/documents/chats/$(chatId)).data.participants
                       && request.resource.data.sender == request.auth.uid
-                      && request.resource.data.isEncrypted == true;
-        // update: sender field is immutable; either participant may update reactions,
-        // delivery status, expiresAt, etc. Only the original sender may set
-        // deletedForAll=true (F21 fix: prevents recipient from silently erasing
-        // the sender's messages on both devices).
-        //
-        // S01-H2: the encrypted body (`text` = ciphertext, `sigType`, and `type`)
-        // may be rewritten ONLY by the original sender — this is the legitimate
-        // 48-hour edit path (EditMessageHelper.canEdit gates on
-        // myUid.equals(sender), re-encrypts, then updates text/sigType). Before
-        // this clause only `sender` was pinned, so the RECIPIENT could overwrite
-        // the ciphertext of a message they did not send — silent content forgery
-        // in the peer's own history. `isEncrypted` is additionally pinned
-        // immutable so no participant can downgrade an encrypted message to
-        // plaintext (bypassing decryption on the receiver). Non-content fields
-        // (reactions, status, expiresAt, deletedForAll) remain updatable by
-        // either participant under the existing guards. Emulator-verified in S3-15b.
+                      && request.resource.data.isEncrypted == true
+                      && request.resource.data.keys().hasOnly([
+                           'id', 'conversationId', 'sender', 'text', 'type', 'sigType',
+                           'isEncrypted', 'status', 'timestamp', 'expiresAt',
+                           'replyToId', 'replyPreview', 'path', 'mediaKey', 'mediaType',
+                           'mediaItems', 'caption', 'thumb', 'chunked', 'durationMs',
+                           'amplitudes', 'forwarded'
+                         ])
+                      && (!('text' in request.resource.data)
+                          || (request.resource.data.text is string
+                              && request.resource.data.text.size() < 100000))
+                      && (!('expiresAt' in request.resource.data)
+                          || (request.resource.data.expiresAt is number
+                              && request.resource.data.expiresAt >= 0));
+        // update: strictly allow-listed per role (sender vs. recipient).
+        // Immutable after create: sender, isEncrypted, expiresAt, timestamp, type,
+        // mediaKey, replyToId, replyPreview, etc. Recipients can NEVER alter
+        // expiresAt (closing the 2-step recipient deletion bypass) or swap media
+        // paths/keys; path updates are restricted to media expiry clearing (null +
+        // mediaExpired == true).
         allow update: if request.auth != null
+                      && accountNotLocked(request.auth.uid)
                       && request.auth.uid in
                          get(/databases/$(database)/documents/chats/$(chatId)).data.participants
                       && request.resource.data.sender == resource.data.sender
-                      && (!('deletedForAll' in request.resource.data.diff(resource.data).affectedKeys())
-                          || resource.data.sender == request.auth.uid)
                       && request.resource.data.isEncrypted == resource.data.isEncrypted
-                      && (!request.resource.data.diff(resource.data).affectedKeys()
-                            .hasAny(['text', 'sigType', 'type'])
-                          || resource.data.sender == request.auth.uid);
+                      && (!('path' in request.resource.data.diff(resource.data).affectedKeys())
+                          || (request.resource.data.path == null
+                              && request.resource.data.mediaExpired == true))
+                      && (
+                        (resource.data.sender == request.auth.uid
+                         && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+                              'text', 'sigType', 'edited', 'deletedForAll',
+                              'reactions', 'reaction', 'status', 'deliveredAt', 'readAt',
+                              'path', 'mediaExpired'
+                            ])
+                         && (!('text' in request.resource.data.diff(resource.data).affectedKeys())
+                             || (request.resource.data.text is string
+                                 && request.resource.data.text.size() < 100000)))
+                        ||
+                        (resource.data.sender != request.auth.uid
+                         && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+                              'status', 'deliveredAt', 'readAt',
+                              'reactions', 'reaction', 'path', 'mediaExpired'
+                            ])
+                         && (!('status' in request.resource.data.diff(resource.data).affectedKeys())
+                             || request.resource.data.status in ['delivered', 'read']))
+                      );
         // delete: only the original sender may delete their own message, OR either
-        // participant may delete a message whose expiresAt deadline has already passed
-        // (required by SelfDestructWorker which runs as the authenticated user).
+        // participant may delete a message whose immutable expiresAt deadline has
+        // already passed (required by SelfDestructWorker).
         allow delete: if request.auth != null
+                      && accountNotLocked(request.auth.uid)
                       && request.auth.uid in
                          get(/databases/$(database)/documents/chats/$(chatId)).data.participants
                       && (resource.data.sender == request.auth.uid
@@ -238,6 +269,7 @@ service cloud.firestore {
       // basic shape/size bounds on each, so a group document can't be abused as an
       // arbitrary-content primitive or an unbounded-membership list.
       allow create: if request.auth != null
+                    && accountNotLocked(request.auth.uid)
                     && request.auth.uid in request.resource.data.members
                     && !exists(/databases/$(database)/documents/chats/$(groupId))
                     && request.resource.data.createdBy == request.auth.uid
@@ -251,28 +283,37 @@ service cloud.firestore {
                     && request.resource.data.members.size() >= 1
                     && request.resource.data.members.size() <= 256;
       allow read:   if request.auth != null
+                    && accountNotLocked(request.auth.uid)
                     && request.auth.uid in resource.data.members;
-      // createdBy is immutable after creation. Without this, any member could
-      // rewrite createdBy to themselves and then pass the "creator-only" check
-      // on the keys/{memberUid} subcollection below, defeating that rule's
-      // protection against group key substitution (F27).
-      // F3 fix: only the group creator may modify the `members` array.
-      // Regular members may still update non-membership fields (e.g. lastActivity).
+      // createdBy and createdAt are immutable after creation.
+      // Only the group creator may modify name or members (with shape bounds).
+      // Non-creator members are restricted strictly to nudging lastActivity.
       allow update: if request.auth != null
+                    && accountNotLocked(request.auth.uid)
                     && request.auth.uid in resource.data.members
                     && request.resource.data.createdBy == resource.data.createdBy
+                    && request.resource.data.createdAt == resource.data.createdAt
                     && (
-                      // Creator can modify any field (member removal, key rotation)
-                      request.auth.uid == resource.data.createdBy
-                      // Non-creators can only update fields OTHER than members
-                      || !request.resource.data.diff(resource.data)
-                            .affectedKeys().hasAny(['members'])
+                      (request.auth.uid == resource.data.createdBy
+                       && request.resource.data.diff(resource.data).affectedKeys().hasOnly(
+                            ['name', 'members', 'lastActivity'])
+                       && request.resource.data.name is string
+                       && request.resource.data.name.size() > 0
+                       && request.resource.data.name.size() <= 200
+                       && request.resource.data.members is list
+                       && request.resource.data.members.size() >= 1
+                       && request.resource.data.members.size() <= 256
+                       && resource.data.createdBy in request.resource.data.members)
+                      ||
+                      request.resource.data.diff(resource.data).affectedKeys().hasOnly(['lastActivity'])
                     );
       allow delete: if request.auth != null
+                    && accountNotLocked(request.auth.uid)
                     && request.auth.uid == resource.data.createdBy;
 
       match /messages/{msgId} {
         allow read: if request.auth != null
+                    && accountNotLocked(request.auth.uid)
                     && request.auth.uid in
                        get(/databases/$(database)/documents/groups/$(groupId)).data.members;
         // F28 fix: enforce server-side that each message's sender field equals the writer's
@@ -294,6 +335,7 @@ service cloud.firestore {
         // media/album messages — GroupChatActivity:579,997,1076) and is capped well above
         // any real encrypted chat payload but far below Firestore's 1 MiB document limit.
         allow create: if request.auth != null
+                      && accountNotLocked(request.auth.uid)
                       && request.auth.uid in
                          get(/databases/$(database)/documents/groups/$(groupId)).data.members
                       && request.resource.data.sender == request.auth.uid
@@ -317,6 +359,7 @@ service cloud.firestore {
         // selective expunging of message history the remaining members can no longer
         // prevent. Mirrors the read/create membership guard.
         allow delete: if request.auth != null
+                      && accountNotLocked(request.auth.uid)
                       && resource.data.sender == request.auth.uid
                       && request.auth.uid in
                          get(/databases/$(database)/documents/groups/$(groupId)).data.members;
@@ -332,8 +375,10 @@ service cloud.firestore {
       // the writer is who they claim to be, not just "any member."
       match /keys/{memberUid} {
         allow read:  if request.auth != null
+                     && accountNotLocked(request.auth.uid)
                      && request.auth.uid == memberUid;
         allow write: if request.auth != null
+                     && accountNotLocked(request.auth.uid)
                      && request.auth.uid ==
                         get(/databases/$(database)/documents/groups/$(groupId)).data.createdBy;
       }
@@ -350,23 +395,44 @@ service cloud.firestore {
     // This closes the "any UID can ring any other UID" gap (F6).
     match /calls/{callId} {
       allow create: if request.auth != null
+                    && accountNotLocked(request.auth.uid)
                     && request.auth.uid == request.resource.data.callerId
-                    && request.resource.data.chatId != null
+                    && request.resource.data.calleeId is string
+                    && request.resource.data.calleeId != request.auth.uid
+                    && request.resource.data.chatId is string
                     && request.resource.data.chatId != ""
                     && exists(/databases/$(database)/documents/chats/$(request.resource.data.chatId))
                     && request.auth.uid in
                          get(/databases/$(database)/documents/chats/$(request.resource.data.chatId)).data.participants
                     && request.resource.data.calleeId in
-                         get(/databases/$(database)/documents/chats/$(request.resource.data.chatId)).data.participants;
-      allow read, write: if request.auth != null
-                         && (request.auth.uid == resource.data.callerId
-                             || request.auth.uid == resource.data.calleeId);
+                         get(/databases/$(database)/documents/chats/$(request.resource.data.chatId)).data.participants
+                    && ('acceptedBy' in get(/databases/$(database)/documents/chats/$(request.resource.data.chatId)).data)
+                    && request.auth.uid in
+                         get(/databases/$(database)/documents/chats/$(request.resource.data.chatId)).data.acceptedBy
+                    && request.resource.data.calleeId in
+                         get(/databases/$(database)/documents/chats/$(request.resource.data.chatId)).data.acceptedBy;
+      allow read:   if request.auth != null
+                    && accountNotLocked(request.auth.uid)
+                    && (request.auth.uid == resource.data.callerId
+                        || request.auth.uid == resource.data.calleeId);
+      // Pin callerId, calleeId, and chatId immutable on update to prevent
+      // participant hijacking or third-party injection into an active call.
+      allow update: if request.auth != null
+                    && accountNotLocked(request.auth.uid)
+                    && (request.auth.uid == resource.data.callerId
+                        || request.auth.uid == resource.data.calleeId)
+                    && request.resource.data.callerId == resource.data.callerId
+                    && request.resource.data.calleeId == resource.data.calleeId
+                    && request.resource.data.chatId == resource.data.chatId;
+      allow delete: if request.auth != null
+                    && accountNotLocked(request.auth.uid)
+                    && (request.auth.uid == resource.data.callerId
+                        || request.auth.uid == resource.data.calleeId);
 
-      // ICE candidates restricted to call participants only.
-      // Previously open to any authenticated user — that allowed any signed-in
-      // account to inject candidates into or eavesdrop on any call (BUG-S-CALL01).
+      // ICE candidates restricted to non-locked call participants only.
       match /callerCandidates/{candId} {
         allow read, write: if request.auth != null
+                           && accountNotLocked(request.auth.uid)
                            && (request.auth.uid ==
                                  get(/databases/$(database)/documents/calls/$(callId)).data.callerId
                                || request.auth.uid ==
@@ -374,6 +440,7 @@ service cloud.firestore {
       }
       match /calleeCandidates/{candId} {
         allow read, write: if request.auth != null
+                           && accountNotLocked(request.auth.uid)
                            && (request.auth.uid ==
                                  get(/databases/$(database)/documents/calls/$(callId)).data.callerId
                                || request.auth.uid ==
@@ -381,16 +448,34 @@ service cloud.firestore {
       }
 
       // Ephemeral in-call chat messages (InCallChatActivity).
-      // Messages are stored under calls/{callId}/chat and are swept when the call
-      // document is deleted.  Only the two call participants may read or write.
-      // Previously this subcollection had no rule — any authenticated write attempt
-      // silently failed with PERMISSION_DENIED, making "Chat" unusable for both sides.
+      // Append-only per sender with senderId authentication and size cap;
+      // either participant may delete during CallCleanupWorker sweep.
       match /chat/{msgId} {
-        allow read, write: if request.auth != null
-                           && (request.auth.uid ==
-                                 get(/databases/$(database)/documents/calls/$(callId)).data.callerId
-                               || request.auth.uid ==
-                                 get(/databases/$(database)/documents/calls/$(callId)).data.calleeId);
+        allow read:   if request.auth != null
+                      && accountNotLocked(request.auth.uid)
+                      && (request.auth.uid ==
+                            get(/databases/$(database)/documents/calls/$(callId)).data.callerId
+                          || request.auth.uid ==
+                            get(/databases/$(database)/documents/calls/$(callId)).data.calleeId);
+        allow create: if request.auth != null
+                      && accountNotLocked(request.auth.uid)
+                      && (request.auth.uid ==
+                            get(/databases/$(database)/documents/calls/$(callId)).data.callerId
+                          || request.auth.uid ==
+                            get(/databases/$(database)/documents/calls/$(callId)).data.calleeId)
+                      && request.resource.data.senderId == request.auth.uid
+                      && request.resource.data.keys().hasOnly(['senderId', 'text', 'ts'])
+                      && request.resource.data.text is string
+                      && request.resource.data.text.size() > 0
+                      && request.resource.data.text.size() <= 4000
+                      && request.resource.data.ts is number;
+        allow update: if false;
+        allow delete: if request.auth != null
+                      && accountNotLocked(request.auth.uid)
+                      && (request.auth.uid ==
+                            get(/databases/$(database)/documents/calls/$(callId)).data.callerId
+                          || request.auth.uid ==
+                            get(/databases/$(database)/documents/calls/$(callId)).data.calleeId);
       }
     }
 
@@ -462,8 +547,8 @@ service cloud.firestore {
     // Even though the blob is encrypted, restricting to the owner prevents offline
     // brute-force attacks against the full corpus.
     match /recovery/{uid} {
-      allow read:  if request.auth != null && request.auth.uid == uid;
-      allow write: if request.auth != null && request.auth.uid == uid;
+      allow read:  if request.auth != null && request.auth.uid == uid && accountNotLocked(uid);
+      allow write: if request.auth != null && request.auth.uid == uid && accountNotLocked(uid);
     }
 
     // ── Backup collections ────────────────────────────────────────────────────

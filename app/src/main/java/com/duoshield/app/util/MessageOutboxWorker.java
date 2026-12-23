@@ -88,11 +88,17 @@ public final class MessageOutboxWorker extends Worker {
                     if (item.mediaPath != null && !item.mediaPath.isEmpty()) {
                         doc.put("path", item.mediaPath);
                         doc.put("mediaType", messageType);
-                        doc.put("mediaKey", item.mediaKey);
+                        // Only include plaintext mediaKey/caption for legacy unsealed rows (sigType == 0);
+                        // current rows carry them Signal-sealed inside `text`.
+                        boolean isSignalSealed = item.sigType > 0
+                                && item.ciphertext != null && !item.ciphertext.isEmpty();
+                        if (!isSignalSealed && item.mediaKey != null && !item.mediaKey.isEmpty()) {
+                            doc.put("mediaKey", item.mediaKey);
+                        }
                         if (item.thumbnail != null && !item.thumbnail.isEmpty()) {
                             doc.put("thumb", item.thumbnail);
                         }
-                        if (item.caption != null && !item.caption.isEmpty()) {
+                        if (!isSignalSealed && item.caption != null && !item.caption.isEmpty()) {
                             doc.put("caption", item.caption);
                         }
                         if (item.chunked) doc.put("chunked", true);
@@ -114,8 +120,8 @@ public final class MessageOutboxWorker extends Worker {
                     }
                     doc.put("status", "sent");
                     doc.put("expiresAt", item.expiresAt);
+                    // Only transmit opaque replyToId; never leak quoted plaintext in Firestore.
                     if (item.replyToId != null) doc.put("replyToId", item.replyToId);
-                    if (item.replyPreview != null) doc.put("replyPreview", item.replyPreview);
                     doc.put("timestamp", FieldValue.serverTimestamp());
 
                     if (!FirebaseCostGuard.getInstance(getApplicationContext()).reserveWrite(1)) {

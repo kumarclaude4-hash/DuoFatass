@@ -190,10 +190,18 @@ function parseByteRange(header, size) {
 // request, so quota/rate-limit rejections (429/507/etc.) are just as
 // readable to a browser client as the success paths already were — a future
 // browser client no longer sees every failure as an opaque network error.
+const SECURITY_HEADERS = {
+  'Strict-Transport-Security': 'max-age=63072000; includeSubDomains',
+  'X-Content-Type-Options': 'nosniff',
+  'X-Frame-Options': 'DENY',
+  'Referrer-Policy': 'no-referrer',
+  'Cache-Control': 'no-store',
+};
+
 function json(data, status = 200, extraHeaders = {}) {
   return new Response(JSON.stringify(data), {
     status,
-    headers: { 'Content-Type': 'application/json', ...extraHeaders },
+    headers: { 'Content-Type': 'application/json', ...SECURITY_HEADERS, ...extraHeaders },
   });
 }
 

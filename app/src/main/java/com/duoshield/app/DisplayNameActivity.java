@@ -41,6 +41,9 @@ public class DisplayNameActivity extends AppCompatActivity {
         super.onCreate(savedInstanceState);
         setContentView(R.layout.activity_display_name);
 
+        View btnBack = findViewById(R.id.btnBack);
+        if (btnBack != null) btnBack.setOnClickListener(v -> finish());
+
         EditText etName  = findViewById(R.id.etDisplayName);
         MaterialButton    btnCont = findViewById(R.id.btnContinue);
         TextView          tvError = findViewById(R.id.tvError);

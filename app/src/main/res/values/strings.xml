@@ -182,9 +182,17 @@
     <string name="verify_state_verified_on">Verified on %1$s</string>
     <string name="verify_state_not_verified">Not verified yet</string>
     <string name="verify_state_stale">Verification out of date</string>
+    <string name="verify_state_mismatch">Verification mismatch</string>
+    <string name="verify_state_tap_to_verify">Not verified yet — tap to verify</string>
+    <string name="verify_state_needs_attention">Verification needed — tap to verify</string>
     <string name="verify_hint_not_verified">Scan your contact\'s QR code to verify this conversation.</string>
     <string name="verify_hint_verified">You verified this contact\'s key. You will be warned here if it ever changes.</string>
     <string name="verify_hint_stale">This contact\'s key changed after you verified them. Verify again before trusting this conversation.</string>
+    <string name="verify_hint_mismatch">The last QR scan did not match this contact\'s key. Verify again in person before trusting this conversation.</string>
+    <string name="chat_toolbar_verified_desc">Verified contact</string>
+    <string name="qr_private_warning">Keep this QR private. Anyone who scans it can restore your account.</string>
+    <string name="setup_pin_resumed_title">Resume account setup</string>
+    <string name="setup_pin_resumed_subtitle">Welcome back — your account keys are already saved. Set an app PIN to finish setup.</string>
     <string name="verify_passed_title">Verification passed</string>
     <string name="verify_failed_title">Verification failed</string>
     <string name="verify_passed_body">Fingerprints match. You are talking to the right person and this conversation is secure.</string>
@@ -196,6 +204,7 @@
 
     <!-- ══ Safety-number banner (UX-2) ══ -->
     <string name="safety_banner_text">Safety number changed — verify your contact</string>
+    <string name="safety_banner_mismatch_text">Safety number mismatch — verify your contact</string>
     <string name="safety_banner_icon_desc">Warning</string>
     <string name="safety_dismiss_title">Ignore this warning?</string>
     <string name="safety_dismiss_body">This contact\'s encryption key changed. That happens when they reinstall the app or switch phones — but it can also mean someone is intercepting your messages.\n\nDismissing only hides this banner. It does not verify anything, and the warning will come back until you scan your contact\'s QR code.</string>

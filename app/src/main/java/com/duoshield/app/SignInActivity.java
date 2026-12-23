@@ -267,6 +267,7 @@ public class SignInActivity extends AppCompatActivity {
                 Log.i(TAG, "route: → SetupPinActivity (interrupted mid-setup)  uid=" + uid);
                 Intent setupIntent = new Intent(this, SetupPinActivity.class);
                 setupIntent.putExtra(SetupPinActivity.EXTRA_ACCOUNT_CREATED, true);
+                setupIntent.putExtra(SetupPinActivity.EXTRA_RESUMED_SETUP, true);
                 setupIntent.setFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TASK);
                 startActivity(setupIntent);
                 finish();

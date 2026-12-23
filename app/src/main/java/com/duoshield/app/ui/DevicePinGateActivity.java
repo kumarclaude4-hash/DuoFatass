@@ -60,6 +60,8 @@ public class DevicePinGateActivity extends AppCompatActivity {
     private FingerprintScanView fingerprintScanView;
     private final View[] digitKeys = new View[10];
     private View keyBackspace;
+    private View keyConfirm;
+    private ImageView ivKeyConfirm;
     private Button btnUnlockHidden;
     private int pinLength = 6;
     private StringBuilder pinBuffer = new StringBuilder(6);
@@ -159,6 +161,8 @@ public class DevicePinGateActivity extends AppCompatActivity {
         digitKeys[9] = findViewById(R.id.key9);
         digitKeys[0] = findViewById(R.id.key0);
         keyBackspace  = findViewById(R.id.keyBackspace);
+        keyConfirm    = findViewById(R.id.keyConfirm);
+        ivKeyConfirm  = findViewById(R.id.ivKeyConfirm);
 
         for (int digit = 0; digit <= 9; digit++) {
             final int d = digit;
@@ -167,6 +171,21 @@ public class DevicePinGateActivity extends AppCompatActivity {
             }
         }
         keyBackspace.setOnClickListener(v -> onBackspacePressed());
+        if (keyConfirm != null) {
+            keyConfirm.setOnClickListener(v -> checkPin());
+            updateConfirmKeyState();
+        }
+    }
+
+    private void updateConfirmKeyState() {
+        if (keyConfirm == null) return;
+        boolean canSubmit = pinBuffer.length() >= PinManager.MIN_PIN_LEN;
+        keyConfirm.setEnabled(canSubmit);
+        keyConfirm.setBackgroundResource(
+                canSubmit ? R.drawable.bg_numpad_backspace : R.drawable.bg_numpad_confirm_disabled);
+        if (ivKeyConfirm != null) {
+            ivKeyConfirm.setAlpha(canSubmit ? 1f : 0.55f);
+        }
     }
 
     private void onDigitPressed(int digit) {
@@ -175,6 +194,7 @@ public class DevicePinGateActivity extends AppCompatActivity {
         pinBuffer.append(digit);
         int len = pinBuffer.length();
         pinDotsView.setFilledCount(len);
+        updateConfirmKeyState();
         cancelPendingAutoSubmit();
         if (len >= pinLength) {
             // pinLength is PinManager.getDevicePinLength()'s fixed MAX_PIN_LEN upper
@@ -204,6 +224,7 @@ public class DevicePinGateActivity extends AppCompatActivity {
         cancelPendingAutoSubmit();
         pinBuffer.deleteCharAt(pinBuffer.length() - 1);
         pinDotsView.setFilledCount(pinBuffer.length());
+        updateConfirmKeyState();
         tvError.setVisibility(View.INVISIBLE);
     }
 
@@ -263,6 +284,7 @@ public class DevicePinGateActivity extends AppCompatActivity {
         pinDotsView.startAnimation(shake);
         pinBuffer.setLength(0);
         pinDotsView.setFilledCount(0);
+        updateConfirmKeyState();
         tvError.setText(getString(R.string.wrong_pin));
         tvError.setVisibility(View.VISIBLE);
     }
@@ -270,6 +292,9 @@ public class DevicePinGateActivity extends AppCompatActivity {
     private void setInputEnabled(boolean enabled) {
         btnUnlockHidden.setEnabled(enabled);
         keyBackspace.setEnabled(enabled);
+        if (keyConfirm != null) {
+            keyConfirm.setEnabled(enabled && pinBuffer.length() >= PinManager.MIN_PIN_LEN);
+        }
         for (int i = 0; i <= 9; i++) {
             if (digitKeys[i] != null) digitKeys[i].setEnabled(enabled);
         }

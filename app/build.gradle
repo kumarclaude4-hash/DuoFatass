@@ -72,6 +72,17 @@ android {
         if (workerUrl.isEmpty()) workerUrl = (System.getenv('WORKER_URL') ?: '').trim()
         buildConfigField "String", "WORKER_URL", "\"${workerUrl}\""
 
+        // Optional SPKI SHA-256 certificate pins (comma-separated primary + backup pins,
+        // e.g. sha256/PRIMARY=,sha256/BACKUP=). Left empty by default so unpinned/dev builds
+        // never brick; set via local.properties or CI env vars for pinned production releases.
+        def pushServerPins = (localProps.getProperty('push.server.pins', '') ?: '').trim()
+        if (pushServerPins.isEmpty()) pushServerPins = (System.getenv('PUSH_SERVER_PINS') ?: '').trim()
+        buildConfigField "String", "PUSH_SERVER_PINS", "\"${pushServerPins}\""
+
+        def workerPins = (localProps.getProperty('worker.pins', '') ?: '').trim()
+        if (workerPins.isEmpty()) workerPins = (System.getenv('WORKER_PINS') ?: '').trim()
+        buildConfigField "String", "WORKER_PINS", "\"${workerPins}\""
+
         // S08-H1 / SC-02: BuildConfig.WORKER_SECRET is gone, along with the
         // local.properties and environment lookups that fed it.
         //

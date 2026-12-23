@@ -51,6 +51,9 @@ public class SetupPinActivity extends AppCompatActivity {
      */
     public static final String EXTRA_UNPAIRED = "setup_pin_unpaired";
 
+    /** UX-6: set when routing resumes an interrupted setup via {@code pending_pin_setup_<uid>}. */
+    public static final String EXTRA_RESUMED_SETUP = "setup_pin_resumed";
+
     private final ExecutorService bgExecutor = Executors.newSingleThreadExecutor();
 
     @Override
@@ -58,6 +61,13 @@ public class SetupPinActivity extends AppCompatActivity {
         super.onCreate(savedInstanceState);
         BackPressGuard.block(this); // a new account must leave this screen with a PIN set
         setContentView(R.layout.activity_setup_pin);
+
+        if (getIntent().getBooleanExtra(EXTRA_RESUMED_SETUP, false)) {
+            TextView tvTitle    = findViewById(R.id.tvTitle);
+            TextView tvSubtitle = findViewById(R.id.tvSubtitle);
+            if (tvTitle != null)    tvTitle.setText(R.string.setup_pin_resumed_title);
+            if (tvSubtitle != null) tvSubtitle.setText(R.string.setup_pin_resumed_subtitle);
+        }
 
         EditText etNewPin     = findViewById(R.id.etNewPin);
         EditText etConfirmPin = findViewById(R.id.etConfirmPin);

@@ -232,6 +232,13 @@ public class KeyFingerprintActivity extends BaseActivity {
             updateTrustSeal();
             showVerifyDialog(true, getString(R.string.verify_passed_body));
         } else {
+            // UX-2: persist the mismatch so the warning survives dialog dismissal and
+            // surfaces as a persistent, dismiss-resistant banner in the conversation.
+            if (partnerUid != null) {
+                VerificationStore.markMismatch(this, partnerUid);
+            }
+            renderVerificationState();
+            updateTrustSeal();
             showVerifyDialog(false, getString(R.string.verify_failed_body));
         }
     }
@@ -284,7 +291,8 @@ public class KeyFingerprintActivity extends BaseActivity {
         }
 
         verifiedBadge.setVisibility(android.view.View.VISIBLE);
-        boolean verified = VerificationStore.isVerified(this, partnerUid);
+        boolean mismatch = VerificationStore.isMismatch(this, partnerUid);
+        boolean verified = !mismatch && VerificationStore.isVerified(this, partnerUid);
         boolean stale    = verified
                 && VerificationStore.isStale(this, partnerUid, partnerFingerprintHex);
 
@@ -293,7 +301,12 @@ public class KeyFingerprintActivity extends BaseActivity {
         String label;
         int hint;
 
-        if (verified && !stale) {
+        if (mismatch) {
+            color = androidx.core.content.ContextCompat.getColor(this, R.color.ds_danger);
+            bg    = androidx.core.content.ContextCompat.getColor(this, R.color.ds_unverified_bg);
+            label = getString(R.string.verify_state_mismatch);
+            hint  = R.string.verify_hint_mismatch;
+        } else if (verified && !stale) {
             color = androidx.core.content.ContextCompat.getColor(this, R.color.ds_verified);
             bg    = androidx.core.content.ContextCompat.getColor(this, R.color.ds_verified_bg);
             String on = VerificationStore.formatVerifiedOn(this, partnerUid);
@@ -322,7 +335,7 @@ public class KeyFingerprintActivity extends BaseActivity {
             ivVerifiedBadge.setImageTintList(android.content.res.ColorStateList.valueOf(color));
             // Not-verified is a neutral default state, not a warning — don't show an alarm
             // icon for a contact the user simply hasn't gotten around to verifying.
-            ivVerifiedBadge.setVisibility(verified || stale
+            ivVerifiedBadge.setVisibility(verified || stale || mismatch
                     ? android.view.View.VISIBLE : android.view.View.GONE);
         }
         verifiedBadge.setBackgroundTintList(android.content.res.ColorStateList.valueOf(bg));
