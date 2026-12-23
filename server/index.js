@@ -22,6 +22,7 @@ const { createInviteRouteHandler } = require("./lib/inviteRoutes");
 const { consumeDuressLockNonceInTransaction, pruneOutstandingDuressNonces } = require("./lib/duressLock");
 const { claimIdentityInTransaction } = require("./lib/identityClaim");
 const { createMintTokenRouteHandler } = require("./lib/mintTokenRoute");
+const { validateSealedRelayBody, buildSealedMessageDoc } = require("./lib/sealedRelay");
 
 let serviceAccount;
 try {
@@ -489,6 +490,7 @@ const AUTH_RATE_LIMITS = {
   signalUpdatePreKey: 6,
   signalClaimPreKey: 30,
   acknowledgeRotation: 3,
+  sealedRelay:        60,
 };
 // Authenticated endpoint limits use the shared Durable Object in production.
 // A missing or unreachable Worker must not silently downgrade a fleet-wide
@@ -2932,6 +2934,18 @@ const server = http.createServer((req, res) => {
           return;
         }
 
+        if (myUid === partnerUid) {
+          res.writeHead(400, { "Content-Type": "text/plain" });
+          res.end("Cannot create chat with self");
+          return;
+        }
+
+        if (await isAccountLocked(myUid) || await isAccountLocked(partnerUid)) {
+          res.writeHead(403, { "Content-Type": "text/plain" });
+          res.end("Access request not approved");
+          return;
+        }
+
         // Verify both accounts exist in identities collection
         const [myIdDoc, partnerIdDoc] = await Promise.all([
           db.collection("identities").doc(myUid).get(),
@@ -2953,28 +2967,36 @@ const server = http.createServer((req, res) => {
         const chatIdInput = sorted[0] + "/" + sorted[1];
         const chatId = require("crypto").createHash("sha256").update(chatIdInput).digest("hex");
 
-        // Write/merge chat doc (idempotent — same as before, but now through server only)
-        //
-        // S02-L2: `myDisplayName`/`partnerDisplayName` come straight from the
-        // request body with no type check or length bound before this fix, so
-        // any authenticated caller could stash an arbitrarily large value (or a
-        // non-string, which Firestore would still happily store) on a doc the
-        // other participant reads — unbounded storage growth and a content-
-        // injection surface into the partner's chat list UI. `isValidDisplayName`
-        // (unit-tested in `lib/profileSanitize.js`) bounds it to a plain,
-        // size-capped string, matching the `users/{uid}.displayName` allow-list
-        // bound already enforced in `firestore.rules`.
-        const chatDocData = {
-          participants: [myUid, partnerUid],
-        };
-        if (isValidDisplayName(myDisplayName)) {
-          chatDocData["partnerName_" + partnerUid] = myDisplayName;
-        }
-        if (isValidDisplayName(partnerDisplayName)) {
-          chatDocData["partnerName_" + myUid] = partnerDisplayName;
-        }
+        // Transactionally create or update the chat doc:
+        // - Canonical sorted participants list.
+        // - Record only the caller's UID in acceptedBy (bilateral acceptance gate
+        //   for calls/{callId}; unilateral /createChat cannot unlock ringing).
+        // - Caller may update their own display name slot (partnerName_<partnerUid>),
+        //   but may NEVER overwrite partnerName_<myUid> on an existing chat (closes
+        //   the Admin-SDK display-name spoofing bypass).
+        const chatRef = db.collection("chats").doc(chatId);
+        await db.runTransaction(async (tx) => {
+          const existing = await tx.get(chatRef);
+          const existingData = existing.exists ? (existing.data() || {}) : {};
+          const prevAccepted = Array.isArray(existingData.acceptedBy)
+            ? existingData.acceptedBy.filter((u) => u === sorted[0] || u === sorted[1])
+            : [];
+          const nextAccepted = prevAccepted.includes(myUid)
+            ? prevAccepted
+            : [...prevAccepted, myUid];
 
-        await db.collection("chats").doc(chatId).set(chatDocData, { merge: true });
+          const chatDocData = {
+            participants: sorted,
+            acceptedBy: nextAccepted,
+          };
+          if (isValidDisplayName(myDisplayName)) {
+            chatDocData["partnerName_" + partnerUid] = myDisplayName;
+          }
+          if (!existing.exists && isValidDisplayName(partnerDisplayName)) {
+            chatDocData["partnerName_" + myUid] = partnerDisplayName;
+          }
+          tx.set(chatRef, chatDocData, { merge: true });
+        });
         console.log(`createChat: chatId=${chatId} participants=[${uidTag(myUid)},${uidTag(partnerUid)}]`);
 
         res.writeHead(200, { "Content-Type": "application/json" });
@@ -3043,6 +3065,12 @@ const server = http.createServer((req, res) => {
         if (!authRateLimitDecision) {
           res.writeHead(429, { "Content-Type": "text/plain" });
           res.end("Rate limit exceeded — slow down and retry");
+          return;
+        }
+
+        if (await isAccountLocked(uid)) {
+          res.writeHead(403, { "Content-Type": "text/plain" });
+          res.end("Access request not approved");
           return;
         }
 
@@ -3425,6 +3453,96 @@ const server = http.createServer((req, res) => {
   // Calls Cloudflare's generate-credentials API server-side so that
   // TURN_TOKEN_ID and TURN_API_TOKEN never leave the server.
   //
+  // ── POST /sealed-relay (Metadata-minimized Sealed Sender blind relay) ─────
+  // Authenticates the caller solely to verify membership in chats/{conversationId}
+  // and enforce abuse rate limits, then strips the caller UID completely before
+  // writing the sealed envelope to Firestore (sender: "sealed", sealedSender: true).
+  if (req.method === "POST" && req.url === "/sealed-relay") {
+    collectBody(req, res, async (rawBody) => {
+      try {
+        const authHeader = req.headers["authorization"] || "";
+        const idToken = authHeader.startsWith("Bearer ") ? authHeader.slice(7).trim() : null;
+        if (!idToken) {
+          res.writeHead(401, { "Content-Type": "text/plain" });
+          res.end("Missing Authorization header");
+          return;
+        }
+        let callerUid;
+        try {
+          callerUid = (await admin.auth().verifyIdToken(idToken, true)).uid;
+        } catch (authErr) {
+          res.writeHead(401, { "Content-Type": "text/plain" });
+          res.end("Invalid or expired token");
+          return;
+        }
+
+        if (await isAccountLocked(callerUid)) {
+          res.writeHead(403, { "Content-Type": "text/plain" });
+          res.end("Account locked");
+          return;
+        }
+
+        const authRateLimitDecision = await checkAuthRateLimit(callerUid, "sealedRelay", res);
+        if (authRateLimitDecision === null) return;
+        if (!authRateLimitDecision) {
+          res.writeHead(429, { "Content-Type": "text/plain" });
+          res.end("Too many requests");
+          return;
+        }
+
+        let parsed;
+        try {
+          parsed = JSON.parse(rawBody || "{}");
+        } catch {
+          res.writeHead(400, { "Content-Type": "text/plain" });
+          res.end("Invalid JSON");
+          return;
+        }
+        const validated = validateSealedRelayBody(parsed);
+        if (!validated.ok) {
+          res.writeHead(validated.status, { "Content-Type": "text/plain" });
+          res.end(validated.error);
+          return;
+        }
+
+        const db = admin.firestore();
+        const chatSnap = await db.collection("chats").doc(validated.value.conversationId).get();
+        if (!chatSnap.exists) {
+          res.writeHead(404, { "Content-Type": "text/plain" });
+          res.end("Conversation not found");
+          return;
+        }
+        const participants = Array.isArray(chatSnap.data()?.participants)
+          ? chatSnap.data().participants
+          : [];
+        if (!participants.includes(callerUid)) {
+          res.writeHead(403, { "Content-Type": "text/plain" });
+          res.end("Forbidden");
+          return;
+        }
+
+        const doc = buildSealedMessageDoc(
+          validated.value,
+          admin.firestore.FieldValue.serverTimestamp()
+        );
+        await db
+          .collection("chats")
+          .doc(validated.value.conversationId)
+          .collection("messages")
+          .doc(validated.value.msgId)
+          .set(doc);
+
+        res.writeHead(200, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({ ok: true, id: validated.value.msgId }));
+      } catch (err) {
+        console.error("[sealed-relay] error:", err && err.code ? err.code : "internal");
+        res.writeHead(500, { "Content-Type": "text/plain" });
+        res.end("Internal error");
+      }
+    });
+    return;
+  }
+
   if (req.method === "POST" && req.url === "/turnCredentials") {
     // collectBody enforces MAX_BODY_BYTES on the drained (unused) body — the
     // raw req.on("data")/req.on("end") pattern skips the size guard entirely.
@@ -3452,6 +3570,12 @@ const server = http.createServer((req, res) => {
         if (!authRateLimitDecision) {
           res.writeHead(429, { "Content-Type": "text/plain" });
           res.end("Rate limit exceeded — slow down and retry");
+          return;
+        }
+
+        if (await isAccountLocked(turnUid)) {
+          res.writeHead(403, { "Content-Type": "text/plain" });
+          res.end("Access request not approved");
           return;
         }
 
@@ -3705,6 +3829,12 @@ const server = http.createServer((req, res) => {
           res.writeHead(429); res.end("Rate limit exceeded — retry in 60 s"); return;
         }
 
+        if (await isAccountLocked(lpUid)) {
+          res.writeHead(403, { "Content-Type": "text/plain" });
+          res.end("Access request not approved");
+          return;
+        }
+
         let targetUrl;
         try { targetUrl = JSON.parse(body).url; }
         catch { res.writeHead(400); res.end("Bad JSON"); return; }
@@ -3894,6 +4024,11 @@ const server = http.createServer((req, res) => {
         if (authRateLimitDecision === null) return;
         if (!authRateLimitDecision) {
           res.writeHead(429); res.end("Rate limit exceeded — retry in 60 s"); return;
+        }
+        if (await isAccountLocked(callerUid)) {
+          res.writeHead(403, { "Content-Type": "text/plain" });
+          res.end("Access request not approved");
+          return;
         }
         let groupId, memberUid;
         try { ({ groupId, memberUid } = JSON.parse(body)); }

@@ -1,3 +1,4 @@
+const { pathToFileURL } = require("url");
 "use strict";
 
 // Unit tests for the durable admin lockout store (S04-L3), Durable Object
@@ -57,9 +58,9 @@ function makeSimpleClientFake() {
 // which is exactly the property under test. This talks to the real
 // `AdminLockoutCounter` class, not a re-implementation, so a regression in
 // the actual atomic-increment logic would fail these tests too.
-function makeRealDurableObjectClient() {
+async function makeRealDurableObjectClient() {
   const workerSrc = path.join(__dirname, "..", "..", "worker", "src", "adminLockoutDurableObject.js");
-  const { AdminLockoutCounter } = require(workerSrc);
+  const { AdminLockoutCounter } = await import(pathToFileURL(workerSrc).href);
 
   // One Durable Object instance per key, mirroring `idFromName` — Cloudflare
   // routes all requests for the same name to the same instance, and this
@@ -309,7 +310,7 @@ test("a client error right after a successful recordFailure degrades isLocked to
 // never come back lower than the number of calls issued.
 
 test("CONCURRENCY: 10 simultaneous recordFailure calls (same IPv4 key) produce exactly count=10, locked=true, never an undercount", async () => {
-  const client = makeRealDurableObjectClient();
+  const client = await makeRealDurableObjectClient();
   const store = createAdminLockoutStore({ client, maxFails: 10, windowMs: 60_000 });
   const ip = "203.0.113.7";
 
@@ -321,7 +322,7 @@ test("CONCURRENCY: 10 simultaneous recordFailure calls (same IPv4 key) produce e
 });
 
 test("CONCURRENCY: simultaneous failures from the same normalized IPv4 address never undercount", async () => {
-  const client = makeRealDurableObjectClient();
+  const client = await makeRealDurableObjectClient();
   const normalizeIp = (ip) => ip; // IPv4 passes through unchanged (mirrors pure.js)
   const store = createAdminLockoutStore({ client, maxFails: 100, windowMs: 60_000, normalizeIp });
   const ip = "198.51.100.23";
@@ -333,7 +334,7 @@ test("CONCURRENCY: simultaneous failures from the same normalized IPv4 address n
 });
 
 test("CONCURRENCY: simultaneous failures from the same normalized IPv6 /64 never undercount, and land on one shared key", async () => {
-  const client = makeRealDurableObjectClient();
+  const client = await makeRealDurableObjectClient();
   // Mirrors pure.normalizeIpForRateLimit's real behavior: collapse to /64.
   const normalizeIp = (ip) => ip.split(":").slice(0, 4).join(":");
   const store = createAdminLockoutStore({ client, maxFails: 100, windowMs: 60_000, normalizeIp });
@@ -359,7 +360,7 @@ test("CONCURRENCY: simultaneous failures from the same normalized IPv6 /64 never
 });
 
 test("CONCURRENCY: requests crossing the lockout threshold concurrently are all counted — the transition to locked is not lost", async () => {
-  const client = makeRealDurableObjectClient();
+  const client = await makeRealDurableObjectClient();
   const maxFails = 10;
   const store = createAdminLockoutStore({ client, maxFails, windowMs: 60_000 });
   const ip = "192.0.2.55";
@@ -380,7 +381,7 @@ test("CONCURRENCY: requests crossing the lockout threshold concurrently are all 
 });
 
 test("CONCURRENCY: repeated concurrent attempts while already locked keep incrementing without ever losing an increment", async () => {
-  const client = makeRealDurableObjectClient();
+  const client = await makeRealDurableObjectClient();
   const maxFails = 5;
   const store = createAdminLockoutStore({ client, maxFails, windowMs: 60_000 });
   const ip = "192.0.2.99";
@@ -397,7 +398,7 @@ test("CONCURRENCY: repeated concurrent attempts while already locked keep increm
 });
 
 test("CONCURRENCY: lockout still expires correctly after a burst of concurrent failures", async () => {
-  const client = makeRealDurableObjectClient();
+  const client = await makeRealDurableObjectClient();
   const store = createAdminLockoutStore({ client, maxFails: 5, windowMs: 1000 });
   const ip = "203.0.113.44";
 
@@ -410,7 +411,7 @@ test("CONCURRENCY: lockout still expires correctly after a burst of concurrent f
 });
 
 test("CONCURRENCY: reset after a concurrent burst clears the counter for subsequent attempts", async () => {
-  const client = makeRealDurableObjectClient();
+  const client = await makeRealDurableObjectClient();
   const store = createAdminLockoutStore({ client, maxFails: 5, windowMs: 60_000 });
   const ip = "203.0.113.201";
 

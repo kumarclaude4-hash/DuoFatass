@@ -210,12 +210,9 @@ public class DuoShieldApp extends Application implements Configuration.Provider 
 
 
     /**
-     * Clears FLAG_SECURE from every Activity window so screenshots remain
-     * available across the app under the current product policy.
-     *
-     * <p>FLAG_SECURE is a window property, not an Application property.
-     * Application.ActivityLifecycleCallbacks applies the clear operation to
-     * every Activity, including screens outside the BaseActivity hierarchy.
+     * Clears FLAG_SECURE on every Activity window so screenshots remain allowed
+     * across the entire app, including screens outside the BaseActivity hierarchy.
+     * Re-apply on creation and resume to override stale per-window flags.
      */
     private void installScreenshotAllowedLifecycle() {
         registerActivityLifecycleCallbacks(new ActivityLifecycleCallbacks() {

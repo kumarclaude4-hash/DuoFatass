@@ -181,10 +181,20 @@ public class SeedPhraseDisplayActivity extends AppCompatActivity {
             container.setPadding(dp16, dp8, dp16, dp8);
 
             TextView warning = new TextView(this);
-            warning.setText("⚠ Keep this QR private. Anyone who scans it can restore your account.");
+            warning.setText(R.string.qr_private_warning);
             warning.setTextSize(13f);
             warning.setTextColor(0xFFE7B15D);
             warning.setPadding(0, 0, 0, dp16);
+            android.graphics.drawable.Drawable warnIcon =
+                    androidx.core.content.ContextCompat.getDrawable(this, R.drawable.ic_warning);
+            if (warnIcon != null) {
+                warnIcon = warnIcon.mutate();
+                int sz = dp(16);
+                warnIcon.setBounds(0, 0, sz, sz);
+                warnIcon.setTint(0xFFE7B15D);
+                warning.setCompoundDrawablePadding(dp8);
+                warning.setCompoundDrawablesRelative(warnIcon, null, null, null);
+            }
             container.addView(warning);
 
             ImageView qrView = new ImageView(this);
@@ -425,6 +435,8 @@ public class SeedPhraseDisplayActivity extends AppCompatActivity {
         runOnUiThread(() -> {
             tvStep.setText(label);
             tvStep.setVisibility(View.VISIBLE);
+            // UX-9: announce setup step progress to screen readers.
+            tvStep.announceForAccessibility(label);
         });
     }
 

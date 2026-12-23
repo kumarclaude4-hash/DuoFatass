@@ -131,7 +131,9 @@ public final class B2StorageHelper {
     // The first request pays the full TCP + TLS handshake cost; every subsequent
     // request to the same host reuses the open socket and costs only the HTTP round-trip
     // (~180-250 ms vs. ~900-1400 ms for a cold connection from India to ca-east-006).
-    private static final OkHttpClient HTTP_CLIENT = new OkHttpClient.Builder()
+    private static final OkHttpClient HTTP_CLIENT = CertificatePinnerHelper.applyIfConfigured(
+            new OkHttpClient.Builder()
+            .connectionSpecs(java.util.Collections.singletonList(okhttp3.ConnectionSpec.MODERN_TLS)))
             .connectionPool(new ConnectionPool(5, 5, TimeUnit.MINUTES))
             .connectTimeout(CONNECT_TIMEOUT_MS, TimeUnit.MILLISECONDS)
             .readTimeout(READ_TIMEOUT_MS, TimeUnit.MILLISECONDS)
@@ -533,8 +535,13 @@ public final class B2StorageHelper {
      * {@link #decryptAfterDownload} decrypts it unchanged.
      */
     public static byte[] encryptWithKey(byte[] plain, String keyBase64) throws Exception {
-        if (keyBase64 == null || keyBase64.isEmpty()) return plain;
+        if (keyBase64 == null || keyBase64.isEmpty()) {
+            throw new IllegalArgumentException("Encryption key is required");
+        }
         byte[] decodedKey = Base64.decode(keyBase64, Base64.NO_WRAP);
+        if (decodedKey.length != 32) {
+            throw new IllegalArgumentException("Expected 256-bit AES key");
+        }
         SecretKey key = new SecretKeySpec(decodedKey, "AES");
         byte[] iv = new byte[GCM_IV_LEN];
         new SecureRandom().nextBytes(iv);
@@ -549,10 +556,15 @@ public final class B2StorageHelper {
 
     /** AES-256-GCM decrypts bytes received from B2. Inverse of {@link #encryptForUpload}. */
     public static byte[] decryptAfterDownload(byte[] data, String keyBase64) throws Exception {
-        if (keyBase64 == null || keyBase64.isEmpty()) return data;
+        if (keyBase64 == null || keyBase64.isEmpty()) {
+            throw new IllegalArgumentException("Decryption key is required");
+        }
         if (data.length < GCM_IV_LEN + 16)
             throw new IOException("Encrypted blob too short: " + data.length);
         byte[] decodedKey = Base64.decode(keyBase64, Base64.NO_WRAP);
+        if (decodedKey.length != 32) {
+            throw new IllegalArgumentException("Expected 256-bit AES key");
+        }
         SecretKey key = new SecretKeySpec(decodedKey, "AES");
         byte[] iv = Arrays.copyOfRange(data, 0, GCM_IV_LEN);
         byte[] ct = Arrays.copyOfRange(data, GCM_IV_LEN, data.length);
@@ -1960,31 +1972,58 @@ public final class B2StorageHelper {
      */
     public static void decryptFileToFile(File encFile, String keyBase64, File dest) throws Exception {
         if (keyBase64 == null || keyBase64.isEmpty()) {
-            copyFile(encFile, dest);
-            return;
+            throw new IllegalArgumentException("Decryption key is required");
         }
         if (encFile.length() < GCM_IV_LEN + 16)
             throw new IOException("Encrypted file too short: " + encFile.length());
 
         byte[] decodedKey = Base64.decode(keyBase64, Base64.NO_WRAP);
+        if (decodedKey.length != 32) {
+            throw new IllegalArgumentException("Expected 256-bit AES key");
+        }
         SecretKey key = new SecretKeySpec(decodedKey, "AES");
 
-        try (FileInputStream fis = new FileInputStream(encFile)) {
-            byte[] iv = new byte[GCM_IV_LEN];
-            int read = 0;
-            while (read < GCM_IV_LEN) {
-                int n = fis.read(iv, read, GCM_IV_LEN - read);
-                if (n == -1) throw new IOException("Truncated file — missing IV");
-                read += n;
-            }
-            Cipher cipher = Cipher.getInstance("AES/GCM/NoPadding");
-            cipher.init(Cipher.DECRYPT_MODE, key, new GCMParameterSpec(GCM_TAG_LEN, iv));
+        // Write to a sibling temp file and authenticate via explicit cipher.doFinal()
+        // before promoting to dest. Prevents unauthenticated plaintext from ever
+        // appearing at dest and avoids JCA CipherInputStream swallowing AEADBadTagException.
+        File parent = dest.getParentFile();
+        File tmpOut = File.createTempFile("b2dec_", ".tmp", parent);
+        boolean promoted = false;
+        try {
+            try (FileInputStream fis = new FileInputStream(encFile);
+                 FileOutputStream out = new FileOutputStream(tmpOut)) {
+                byte[] iv = new byte[GCM_IV_LEN];
+                int read = 0;
+                while (read < GCM_IV_LEN) {
+                    int n = fis.read(iv, read, GCM_IV_LEN - read);
+                    if (n == -1) throw new IOException("Truncated file — missing IV");
+                    read += n;
+                }
+                Cipher cipher = Cipher.getInstance("AES/GCM/NoPadding");
+                cipher.init(Cipher.DECRYPT_MODE, key, new GCMParameterSpec(GCM_TAG_LEN, iv));
 
-            try (CipherInputStream cis = new CipherInputStream(fis, cipher);
-                 FileOutputStream out = new FileOutputStream(dest)) {
                 byte[] buf = new byte[ENCRYPT_STREAM_CHUNK];
                 int n;
-                while ((n = cis.read(buf)) != -1) out.write(buf, 0, n);
+                while ((n = fis.read(buf)) != -1) {
+                    byte[] pt = cipher.update(buf, 0, n);
+                    if (pt != null && pt.length > 0) out.write(pt);
+                }
+                byte[] finalBlock = cipher.doFinal();
+                if (finalBlock != null && finalBlock.length > 0) out.write(finalBlock);
+                out.flush();
+            }
+            if (dest.exists() && !dest.delete()) {
+                throw new IOException("Cannot replace destination file");
+            }
+            if (!tmpOut.renameTo(dest)) {
+                copyFile(tmpOut, dest);
+            }
+            promoted = true;
+        } finally {
+            if (!promoted && tmpOut.exists()) {
+                tmpOut.delete();
+            } else if (tmpOut.exists()) {
+                tmpOut.delete();
             }
         }
     }

@@ -60,6 +60,44 @@
                     android:layout_marginTop="4dp"
                     android:fontFamily="monospace"/>
 
+                <!-- UX-1: durable verification status pill; tapping opens KeyFingerprintActivity -->
+                <LinearLayout
+                    android:id="@+id/contactVerifiedBadge"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:minHeight="48dp"
+                    android:layout_marginTop="12dp"
+                    android:orientation="horizontal"
+                    android:gravity="center_vertical"
+                    android:background="@drawable/bg_verified_pill"
+                    android:paddingStart="14dp"
+                    android:paddingEnd="16dp"
+                    android:paddingTop="8dp"
+                    android:paddingBottom="8dp"
+                    android:clickable="true"
+                    android:focusable="true"
+                    android:visibility="gone"
+                    xmlns:app="http://schemas.android.com/apk/res-auto">
+
+                    <ImageView
+                        android:id="@+id/ivContactVerifiedBadge"
+                        android:layout_width="16dp"
+                        android:layout_height="16dp"
+                        android:layout_marginEnd="6dp"
+                        android:src="@drawable/ic_verified_shield"
+                        app:tint="@color/ds_verified"
+                        android:importantForAccessibility="no"/>
+
+                    <TextView
+                        android:id="@+id/tvContactVerifiedBadge"
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:textSize="13sp"
+                        android:textStyle="bold"
+                        android:textColor="@color/ds_verified"
+                        android:text="@string/verify_state_not_verified"/>
+                </LinearLayout>
+
                 <!-- Action buttons row -->
                 <LinearLayout
                     android:layout_width="wrap_content"

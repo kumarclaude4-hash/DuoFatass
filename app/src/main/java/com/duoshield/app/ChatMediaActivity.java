@@ -154,6 +154,7 @@ public class ChatMediaActivity extends BaseActivity {
     // Header views
     private ImageView    ivPartnerAvatar;
     private TextView     tvAvatarInitial, tvPartnerName, tvOnlineStatus;
+    private ImageView    ivPartnerVerified;
     private View         headerOnlineDot;
     private String       currentPartnerPhotoUrl = null;
 
@@ -454,7 +455,8 @@ public class ChatMediaActivity extends BaseActivity {
         ivPartnerAvatar  = findViewById(R.id.ivPartnerAvatar);
         tvAvatarInitial  = findViewById(R.id.tvAvatarInitial);
         ivPartnerAvatar.setOnClickListener(v -> openPartnerPhotoViewer());
-        tvPartnerName    = findViewById(R.id.tvPartnerName);
+        tvPartnerName     = findViewById(R.id.tvPartnerName);
+        ivPartnerVerified = findViewById(R.id.ivPartnerVerified);
         tvOnlineStatus   = findViewById(R.id.tvOnlineStatus);
         headerOnlineDot  = findViewById(R.id.headerOnlineDot);
 
@@ -882,13 +884,27 @@ public class ChatMediaActivity extends BaseActivity {
     private void updateOnlineStatus(boolean online, long lastSeenMs) {
         headerOnlineDot.setVisibility(online ? View.VISIBLE : View.GONE);
         if (online) {
+            tvOnlineStatus.setCompoundDrawablesRelative(null, null, null, null);
             tvOnlineStatus.setText("online");
             tvOnlineStatus.setTextColor(0xFF6BBF8A);
         } else if (lastSeenMs > 0) {
+            tvOnlineStatus.setCompoundDrawablesRelative(null, null, null, null);
             tvOnlineStatus.setText(com.duoshield.app.util.PresenceFormatter.format(lastSeenMs, false));
             tvOnlineStatus.setTextColor(0xFF9A8FB0);
         } else {
-            tvOnlineStatus.setText("🔒 end-to-end encrypted");
+            // UX-5: use real vector lock drawable instead of emoji.
+            android.graphics.drawable.Drawable lock =
+                    ContextCompat.getDrawable(this, R.drawable.ic_lock);
+            if (lock != null) {
+                lock = lock.mutate();
+                int sz = (int) (12 * getResources().getDisplayMetrics().density);
+                lock.setBounds(0, 0, sz, sz);
+                lock.setTint(0xFF9A8FB0);
+            }
+            tvOnlineStatus.setCompoundDrawablePadding(
+                    (int) (4 * getResources().getDisplayMetrics().density));
+            tvOnlineStatus.setCompoundDrawablesRelative(lock, null, null, null);
+            tvOnlineStatus.setText("end-to-end encrypted");
             tvOnlineStatus.setTextColor(0xFF9A8FB0);
         }
     }
@@ -1191,44 +1207,63 @@ public class ChatMediaActivity extends BaseActivity {
         });
         final Message voiceMessage = m;
 
-        Map<String, Object> doc = new HashMap<>();
-        doc.put("id", msgId); doc.put("conversationId", conversationId);
-        doc.put("sender", myUid); doc.put("text", "");
-        doc.put("path", storagePath);
-        doc.put("mediaType", "voice");
-        doc.put("type", "voice");
-        doc.put("isEncrypted", true);
-        doc.put("mediaKey", mediaKey);
-        doc.put("status", "sent");
-        doc.put("amplitudes", sampledAmps);
-        doc.put("durationMs", durationMs);
-        doc.put("expiresAt", m.getExpiresAt());
-        doc.put("timestamp", FieldValue.serverTimestamp());
+        // Signal-grade E2EE: seal the AES-256 mediaKey inside a Signal Protocol ciphertext
+        // so Firestore never sees the decryption key for voice notes.
+        cryptoExecutor.execute(() -> {
+            final SignalCipherHelper.EncryptResult sealed;
+            try {
+                String envelope = com.duoshield.app.crypto.SealedMediaEnvelope.encode(mediaKey, null, null);
+                sealed = SignalCipherHelper.encrypt(ChatMediaActivity.this, partnerUid, envelope);
+            } catch (Exception ex) {
+                Log.e(TAG, "Voice mediaKey Signal seal failed (" + com.duoshield.app.util.LogRedact.error(ex) + ")");
+                runOnUiThread(() -> {
+                    voiceMessage.setStatus("failed");
+                    adapter.updateMessage(msgId, msg -> msg.setStatus("failed"));
+                    saveToRoom(voiceMessage);
+                    Toast.makeText(ChatMediaActivity.this,
+                            "Could not encrypt voice key. Please try again.", Toast.LENGTH_SHORT).show();
+                });
+                return;
+            }
 
-        // The encrypted voice object is already uploaded. Persist its Firestore metadata so
-        // a transient document-write failure can retry without re-recording or re-uploading.
-        OutboxMessage queued = new OutboxMessage(msgId, conversationId, partnerUid, myUid,
-                "", 0, "voice", null, null, m.getExpiresAt(), now);
-        queued.setMediaMetadata(storagePath, mediaKey, null, null, false);
-        queued.setVoiceMetadata(new org.json.JSONArray(sampledAmps).toString(), durationMs);
-        dbExecutor.execute(() -> {
-            AppDatabase.getInstance(ChatMediaActivity.this).outboxDao().insert(queued);
-            MessageOutboxWorker.enqueue(ChatMediaActivity.this);
-        });
+            Map<String, Object> doc = new HashMap<>();
+            doc.put("id", msgId); doc.put("conversationId", conversationId);
+            doc.put("sender", myUid); doc.put("text", sealed.ciphertextB64);
+            doc.put("sigType", sealed.sigType);
+            doc.put("path", storagePath);
+            doc.put("mediaType", "voice");
+            doc.put("type", "voice");
+            doc.put("isEncrypted", true);
+            doc.put("status", "sent");
+            doc.put("amplitudes", sampledAmps);
+            doc.put("durationMs", durationMs);
+            doc.put("expiresAt", voiceMessage.getExpiresAt());
+            doc.put("timestamp", FieldValue.serverTimestamp());
 
-        if (!FirebaseCostGuard.getInstance(ChatMediaActivity.this).reserveWrite(1)) {
-            runOnUiThread(() -> {
-                voiceMessage.setStatus("failed");
-                adapter.updateMessage(msgId, msg -> msg.setStatus("failed"));
-                saveToRoom(voiceMessage);
-                Toast.makeText(ChatMediaActivity.this,
-                        "Daily write budget reached. Voice note is saved and will retry after reset.",
-                        Toast.LENGTH_LONG).show();
+            // The encrypted voice object is already uploaded. Persist its Signal-sealed envelope
+            // so a transient document-write failure can retry without re-recording or re-uploading.
+            OutboxMessage queued = new OutboxMessage(msgId, conversationId, partnerUid, myUid,
+                    sealed.ciphertextB64, sealed.sigType, "voice", null, null, voiceMessage.getExpiresAt(), now);
+            queued.setMediaMetadata(storagePath, null, null, null, false);
+            queued.setVoiceMetadata(new org.json.JSONArray(sampledAmps).toString(), durationMs);
+            dbExecutor.execute(() -> {
+                AppDatabase.getInstance(ChatMediaActivity.this).outboxDao().insert(queued);
+                MessageOutboxWorker.enqueue(ChatMediaActivity.this);
             });
-            return;
-        }
-        db.collection("chats").document(conversationId)
-          .collection("messages").document(msgId).set(doc)
+
+            if (!FirebaseCostGuard.getInstance(ChatMediaActivity.this).reserveWrite(1)) {
+                runOnUiThread(() -> {
+                    voiceMessage.setStatus("failed");
+                    adapter.updateMessage(msgId, msg -> msg.setStatus("failed"));
+                    saveToRoom(voiceMessage);
+                    Toast.makeText(ChatMediaActivity.this,
+                            "Daily write budget reached. Voice note is saved and will retry after reset.",
+                            Toast.LENGTH_LONG).show();
+                });
+                return;
+            }
+            db.collection("chats").document(conversationId)
+              .collection("messages").document(msgId).set(doc)
           .addOnSuccessListener(v -> {
               dbExecutor.execute(() -> AppDatabase.getInstance(ChatMediaActivity.this)
                       .outboxDao().delete(msgId));
@@ -1246,6 +1281,7 @@ public class ChatMediaActivity extends BaseActivity {
               Toast.makeText(ChatMediaActivity.this,
                       "Voice note failed. It will retry automatically.", Toast.LENGTH_SHORT).show();
           });
+        });
     }
 
 
@@ -1544,13 +1580,26 @@ public class ChatMediaActivity extends BaseActivity {
         if (conversationId != null) {
             NotificationVisibility.enterConversation(conversationId, this);
         }
-        // Screenshot capture is intentionally allowed across every app screen
-        // until finalization; the Application lifecycle policy clears FLAG_SECURE.
+        // Screenshot capture is intentionally allowed across every app screen until finalization.
+        // enforced by BaseActivity and the Application lifecycle policy.
         markMessagesAsReadAndSeen();
         clearBadge();
         applyWallpaper();
         // Refresh bubble style/colour and font size in case the user changed them in Settings.
         if (adapter != null) adapter.notifyBubbleStyleChanged();
+        // Consume any Reply tap handed back from FullScreenImageActivity.
+        if (conversationId != null
+                && conversationId.equals(FullScreenImageActivity.pendingReplyConversationId)
+                && FullScreenImageActivity.pendingReplyMessageId != null
+                && adapter != null) {
+            String replyMsgId = FullScreenImageActivity.pendingReplyMessageId;
+            FullScreenImageActivity.pendingReplyConversationId = null;
+            FullScreenImageActivity.pendingReplyMessageId = null;
+            Message target = adapter.getMessageById(replyMsgId);
+            if (target != null) {
+                enterReplyMode(target);
+            }
+        }
         // Restart Firestore listeners that were detached in onStop (e.g. after opening Settings)
         if (conversationId != null) {
             if (msgListener  == null) ensureSignalSession(); // ensures session then starts listener
@@ -1890,6 +1939,12 @@ public class ChatMediaActivity extends BaseActivity {
                     Boolean mChunked = dc.getDocument().getBoolean("chunked");
                     String  rpId    = dc.getDocument().getString("replyToId");
                     String  rpPrv   = dc.getDocument().getString("replyPreview");
+                    if (rpId != null && (rpPrv == null || rpPrv.isEmpty()) && adapter != null) {
+                        Message quoted = adapter.getMessageById(rpId);
+                        rpPrv = quoted != null
+                                ? com.duoshield.app.util.MessageLabelHelper.describe(quoted)
+                                : "Original message";
+                    }
                     Long    expAt   = dc.getDocument().getLong("expiresAt");
                     Boolean fwdFlag = dc.getDocument().getBoolean("forwarded");
                     // Local-clock fallback is for DISPLAY ordering of the optimistic
@@ -1970,6 +2025,35 @@ public class ChatMediaActivity extends BaseActivity {
                     Long sigTypeLong = dc.getDocument().getLong("sigType");
                     int  sigType     = sigTypeLong != null ? sigTypeLong.intValue() : 0;
 
+                    // Sealed Sender unsealing: if delivered via the blind relay
+                    // (sender == "sealed", sealedSender == true), unseal the outer
+                    // ECDH+HKDF AES-256-GCM envelope to recover the true sender UID
+                    // and inner Signal Protocol ciphertext + sigType.
+                    Boolean sealedSenderFlag = dc.getDocument().getBoolean("sealedSender");
+                    if (Boolean.TRUE.equals(sealedSenderFlag)
+                            && com.duoshield.app.crypto.SealedSenderEnvelope.isSealedEnvelope(text)
+                            && partnerUid != null) {
+                        try {
+                            com.duoshield.app.crypto.signal.DuoShieldSignalStore store =
+                                    com.duoshield.app.crypto.signal.DuoShieldSignalStore.getInstance(ChatMediaActivity.this);
+                            org.signal.libsignal.protocol.IdentityKey partnerIdKey = store.getIdentity(
+                                    new org.signal.libsignal.protocol.SignalProtocolAddress(partnerUid, 1));
+                            if (partnerIdKey != null) {
+                                byte[] envKey = com.duoshield.app.crypto.SealedSenderEnvelope.deriveEnvelopeKey(
+                                        store.getIdentityKeyPair(), partnerIdKey, convo);
+                                com.duoshield.app.crypto.SealedSenderEnvelope.UnsealedPayload unsealed =
+                                        com.duoshield.app.crypto.SealedSenderEnvelope.unseal(envKey, convo, id, text);
+                                from    = unsealed.senderUid;
+                                text    = unsealed.innerCiphertextB64;
+                                sigType = unsealed.sigType;
+                            }
+                        } catch (Exception ex) {
+                            Log.w(TAG, "SealedSender unseal failed for "
+                                    + com.duoshield.app.util.LogRedact.metadata(id)
+                                    + " (" + com.duoshield.app.util.LogRedact.error(ex) + ")");
+                        }
+                    }
+
                     String displayText = text;
                     // §3.4 fix: placeholder text must NOT be persisted to Room — doing so
                     // permanently stores "[Waiting…]" / "[Decryption failed]" as the message body.
@@ -1989,6 +2073,18 @@ public class ChatMediaActivity extends BaseActivity {
                             pending.setChunked(Boolean.TRUE.equals(mChunked));
                             pending.forwarded = Boolean.TRUE.equals(fwdFlag);
                             pending.sigType = sigType;
+                            if ("voice".equals(mType)) {
+                                Object rawAmpsP = dc.getDocument().get("amplitudes");
+                                if (rawAmpsP instanceof java.util.List) {
+                                    java.util.List<Integer> ampsP = new java.util.ArrayList<>();
+                                    for (Object o : (java.util.List<?>) rawAmpsP) {
+                                        if (o instanceof Number) ampsP.add(((Number) o).intValue());
+                                    }
+                                    if (!ampsP.isEmpty()) pending.setWaveAmplitudes(ampsP);
+                                }
+                                Object rawDurP = dc.getDocument().get("durationMs");
+                                if (rawDurP instanceof Number) pending.setDurationMs(((Number) rawDurP).intValue());
+                            }
                             String fsStatus = dc.getDocument().getString("status");
                             if (fsStatus != null) pending.setStatus(fsStatus);
                             if (!isPendingDecrypt(id)) {
@@ -2004,7 +2100,7 @@ public class ChatMediaActivity extends BaseActivity {
                                     BackupManager.backup(ChatMediaActivity.this, pending);
                                 });
                             }
-                            displayText     = "[Decrypting\u2026]";
+                            displayText     = (mType != null && !mType.isEmpty()) ? "" : "[Decrypting\u2026]";
                             shouldPersist   = false;
                             signalMsgQueued = true;
                         } else {
@@ -2810,12 +2906,25 @@ public class ChatMediaActivity extends BaseActivity {
      * the banner returns on the next {@code onResume()} either way.
      */
     private void checkSafetyNumberBanner() {
-        if (safetyNumberBanner == null || partnerUid == null) return;
-        boolean changed = getSharedPreferences("duoshield_prefs", MODE_PRIVATE)
-                .getBoolean("safety_num_changed_" + partnerUid, false);
+        if (partnerUid == null) return;
+        boolean mismatch = com.duoshield.app.util.VerificationStore.isMismatch(this, partnerUid);
+        boolean changed  = com.duoshield.app.util.VerificationStore.isSafetyNumberChanged(this, partnerUid);
+        // UX-1: keep the toolbar verified shield synchronized with VerificationStore.
+        if (ivPartnerVerified != null) {
+            boolean verified = !changed
+                    && com.duoshield.app.util.VerificationStore.isVerified(this, partnerUid);
+            ivPartnerVerified.setVisibility(verified ? View.VISIBLE : View.GONE);
+        }
+        if (safetyNumberBanner == null) return;
         if (!changed) {
             safetyNumberBanner.setVisibility(View.GONE);
             return;
+        }
+        TextView tvBanner = safetyNumberBanner.findViewById(R.id.tvSafetyBannerText);
+        if (tvBanner != null) {
+            tvBanner.setText(mismatch
+                    ? R.string.safety_banner_mismatch_text
+                    : R.string.safety_banner_text);
         }
         safetyNumberBanner.setVisibility(View.VISIBLE);
         android.widget.Button btnVerify = safetyNumberBanner.findViewById(R.id.btnVerifySafetyNumber);
@@ -3196,31 +3305,51 @@ public class ChatMediaActivity extends BaseActivity {
         knownIds.add(msgId);
         recyclerView.scrollToPosition(adapter.getItemCount() - 1);
 
-        Map<String, Object> doc = new HashMap<>();
-        doc.put("id", msgId);
-        doc.put("conversationId", conversationId);
-        doc.put("sender", myUid);
-        doc.put("text", "");
-        doc.put("mediaType", "album");
-        doc.put("type", "album");
-        doc.put("mediaItems", mediaItemsJson);
-        if (caption != null && !caption.isEmpty()) doc.put("caption", caption);
-        doc.put("isEncrypted", true);
-        doc.put("expiresAt", exp);
-        doc.put("timestamp", FieldValue.serverTimestamp());
-        doc.put("status", "sent");
+        // Signal-grade E2EE: seal album media keys and caption inside a Signal ciphertext
+        // so Firestore never sees per-item AES keys or plaintext captions.
+        cryptoExecutor.execute(() -> {
+            final SignalCipherHelper.EncryptResult sealed;
+            try {
+                String envelope = com.duoshield.app.crypto.SealedMediaEnvelope.encode(null, caption, mediaItemsJson);
+                sealed = SignalCipherHelper.encrypt(ChatMediaActivity.this, partnerUid, envelope);
+            } catch (Exception ex) {
+                Log.e(TAG, "Album Signal seal failed (" + com.duoshield.app.util.LogRedact.error(ex) + ")");
+                runOnUiThread(() -> {
+                    m.setStatus("failed");
+                    adapter.updateMessage(msgId, msg -> msg.setStatus("failed"));
+                    cleanupUnpublishedAlbumMedia(items);
+                    Toast.makeText(ChatMediaActivity.this,
+                            "Could not encrypt album keys. Please try again.", Toast.LENGTH_SHORT).show();
+                });
+                return;
+            }
 
-        if (!FirebaseCostGuard.getInstance(ChatMediaActivity.this).reserveWrite(1)) {
-            m.setStatus("failed");
-            adapter.updateMessage(msgId, msg -> msg.setStatus("failed"));
-            cleanupUnpublishedAlbumMedia(items);
-            Toast.makeText(this,
-                    "Daily write budget reached — album not sent. Re-select the media after the quota reset.",
-                    Toast.LENGTH_LONG).show();
-            return;
-        }
-        db.collection("chats").document(conversationId)
-          .collection("messages").document(msgId).set(doc)
+            Map<String, Object> doc = new HashMap<>();
+            doc.put("id", msgId);
+            doc.put("conversationId", conversationId);
+            doc.put("sender", myUid);
+            doc.put("text", sealed.ciphertextB64);
+            doc.put("sigType", sealed.sigType);
+            doc.put("mediaType", "album");
+            doc.put("type", "album");
+            doc.put("isEncrypted", true);
+            doc.put("expiresAt", exp);
+            doc.put("timestamp", FieldValue.serverTimestamp());
+            doc.put("status", "sent");
+
+            if (!FirebaseCostGuard.getInstance(ChatMediaActivity.this).reserveWrite(1)) {
+                runOnUiThread(() -> {
+                    m.setStatus("failed");
+                    adapter.updateMessage(msgId, msg -> msg.setStatus("failed"));
+                    cleanupUnpublishedAlbumMedia(items);
+                    Toast.makeText(ChatMediaActivity.this,
+                            "Daily write budget reached — album not sent. Re-select the media after the quota reset.",
+                            Toast.LENGTH_LONG).show();
+                });
+                return;
+            }
+            db.collection("chats").document(conversationId)
+              .collection("messages").document(msgId).set(doc)
           .addOnSuccessListener(v -> {
               m.setStatus("sent");
               adapter.updateMessage(msgId, msg -> msg.setStatus("sent"));
@@ -3241,6 +3370,7 @@ public class ChatMediaActivity extends BaseActivity {
                       "Album was not sent. Re-select the media to try again.",
                       Toast.LENGTH_LONG).show();
           });
+        });
     }
 
     /**
@@ -3671,54 +3801,65 @@ public class ChatMediaActivity extends BaseActivity {
         knownIds.add(msgId);
         recyclerView.scrollToPosition(adapter.getItemCount() - 1);
 
-        Map<String, Object> doc = new HashMap<>();
-        doc.put("id", msgId); 
-        doc.put("conversationId", conversationId);
-        doc.put("sender", myUid); 
-        doc.put("text", "");
-        doc.put("path", storagePath);
-        doc.put("mediaType", mediaType);
-        doc.put("isEncrypted", true);
-        doc.put("mediaKey", mediaKey);
-        doc.put("type", mediaType);
-        doc.put("expiresAt", exp); 
-        doc.put("timestamp", FieldValue.serverTimestamp());
-        doc.put("status", "sent");
-        if (caption != null && !caption.isEmpty()) doc.put("caption", caption);
-        // Inline thumbnail: sealed under the same mediaKey, so it is exactly as private as
-        // the object it previews. Omitted entirely when absent — an empty string would
-        // cost bytes on every snapshot delivery for no benefit.
-        if (sealedThumb != null && !sealedThumb.isEmpty()) doc.put("thumb", sealedThumb);
-        // Written only when true. Absent and false mean the same thing to every reader — the
-        // legacy whole-blob format — so an explicit false would add a field to the majority of
-        // message documents to say nothing, and readers already have to handle its absence for
-        // every message that predates the format.
-                if (chunked) doc.put("chunked", true);
+        // Signal-grade E2EE: seal the AES-256 mediaKey and caption inside a Signal ciphertext
+        // so Firestore never sees the media decryption key or caption plaintext.
+        cryptoExecutor.execute(() -> {
+            final SignalCipherHelper.EncryptResult sealed;
+            try {
+                String envelope = com.duoshield.app.crypto.SealedMediaEnvelope.encode(mediaKey, caption, null);
+                sealed = SignalCipherHelper.encrypt(ChatMediaActivity.this, partnerUid, envelope);
+            } catch (Exception ex) {
+                Log.e(TAG, "Media Signal seal failed (" + com.duoshield.app.util.LogRedact.error(ex) + ")");
+                runOnUiThread(() -> {
+                    m.setStatus("failed");
+                    adapter.updateMessage(msgId, msg -> msg.setStatus("failed"));
+                    saveToRoom(m);
+                    Toast.makeText(ChatMediaActivity.this,
+                            "Could not encrypt media key. Please try again.", Toast.LENGTH_SHORT).show();
+                });
+                return;
+            }
 
-        // The encrypted object is already uploaded, so queue only its metadata and media key.
-        // Retries reuse this object and never upload or encrypt the media a second time.
-        OutboxMessage queued = new OutboxMessage(msgId, conversationId, partnerUid, myUid,
-                "", 0, mediaType, null, null, exp, now);
-        queued.setMediaMetadata(storagePath, mediaKey, sealedThumb, caption, chunked);
-        dbExecutor.execute(() -> {
-            AppDatabase.getInstance(ChatMediaActivity.this).outboxDao().insert(queued);
-            MessageOutboxWorker.enqueue(ChatMediaActivity.this);
-        });
+            Map<String, Object> doc = new HashMap<>();
+            doc.put("id", msgId);
+            doc.put("conversationId", conversationId);
+            doc.put("sender", myUid);
+            doc.put("text", sealed.ciphertextB64);
+            doc.put("sigType", sealed.sigType);
+            doc.put("path", storagePath);
+            doc.put("mediaType", mediaType);
+            doc.put("isEncrypted", true);
+            doc.put("type", mediaType);
+            doc.put("expiresAt", exp);
+            doc.put("timestamp", FieldValue.serverTimestamp());
+            doc.put("status", "sent");
+            // Inline thumbnail: sealed under the same mediaKey (which is itself Signal-sealed above).
+            if (sealedThumb != null && !sealedThumb.isEmpty()) doc.put("thumb", sealedThumb);
+            if (chunked) doc.put("chunked", true);
 
-        if (!FirebaseCostGuard.getInstance(ChatMediaActivity.this).reserveWrite(1)) {
-            runOnUiThread(() -> {
-                m.setStatus("failed");
-                adapter.updateMessage(msgId, msg -> msg.setStatus("failed"));
-                saveToRoom(m);
-                Toast.makeText(ChatMediaActivity.this,
-                        "Daily write budget reached. Media is saved and will retry after reset.",
-                        Toast.LENGTH_LONG).show();
+            // The encrypted object is already uploaded, so queue only its Signal-sealed envelope
+            // and storage path. Retries never upload or encrypt the media a second time.
+            OutboxMessage queued = new OutboxMessage(msgId, conversationId, partnerUid, myUid,
+                    sealed.ciphertextB64, sealed.sigType, mediaType, null, null, exp, now);
+            queued.setMediaMetadata(storagePath, null, sealedThumb, null, chunked);
+            dbExecutor.execute(() -> {
+                AppDatabase.getInstance(ChatMediaActivity.this).outboxDao().insert(queued);
+                MessageOutboxWorker.enqueue(ChatMediaActivity.this);
             });
-            return;
-        }
-        db.collection("chats").document(conversationId)
 
-          .collection("messages").document(msgId).set(doc)
+            if (!FirebaseCostGuard.getInstance(ChatMediaActivity.this).reserveWrite(1)) {
+                runOnUiThread(() -> {
+                    m.setStatus("failed");
+                    adapter.updateMessage(msgId, msg -> msg.setStatus("failed"));
+                    saveToRoom(m);
+                    Toast.makeText(ChatMediaActivity.this,
+                            "Daily write budget reached. Media is saved and will retry after reset.",
+                            Toast.LENGTH_LONG).show();
+                });
+                return;
+            }
+            db.collection("chats").document(conversationId)
+              .collection("messages").document(msgId).set(doc)
           .addOnSuccessListener(v -> {
               dbExecutor.execute(() -> AppDatabase.getInstance(ChatMediaActivity.this)
                       .outboxDao().delete(msgId));
@@ -3747,6 +3888,7 @@ public class ChatMediaActivity extends BaseActivity {
               Toast.makeText(ChatMediaActivity.this,
                       "Media send failed. It will retry automatically.", Toast.LENGTH_LONG).show();
           });
+        });
     }
 
     private void sendContactCard() {
@@ -3927,7 +4069,10 @@ public class ChatMediaActivity extends BaseActivity {
                 doc.put("isEncrypted", true); doc.put("sigType", r.sigType);
                 doc.put("type", "text"); doc.put("status", "sent");
                 doc.put("expiresAt", exp);
-                                if (finalRId != null) { doc.put("replyToId", finalRId); doc.put("replyPreview", finalRPrv); }
+                                // Signal-grade privacy: only transmit the opaque replyToId UUID;
+                                // never leak quoted plaintext in Firestore. Receivers resolve the
+                                // quoted snippet locally from their own encrypted SQLCipher DB.
+                                if (finalRId != null) { doc.put("replyToId", finalRId); }
                 doc.put("timestamp", FieldValue.serverTimestamp());
 
                 // Persist the encrypted envelope before the network write. A retry must replay
@@ -4170,7 +4315,8 @@ public class ChatMediaActivity extends BaseActivity {
     private void notifyPartner(String title, String body, String msgId) {
         if (conversationId == null || partnerUid == null) return;
         db.collection("chats").document(conversationId)
-          .update("lastActivity", com.google.firebase.firestore.FieldValue.serverTimestamp())
+          .update("lastActivity", com.google.firebase.firestore.FieldValue.serverTimestamp(),
+                  "acceptedBy", com.google.firebase.firestore.FieldValue.arrayUnion(myUid))
           .addOnFailureListener(e -> Log.w(TAG, "nudge update failed (non-critical): " + com.duoshield.app.util.LogRedact.error(e)));
     }
 
@@ -4218,30 +4364,43 @@ public class ChatMediaActivity extends BaseActivity {
                             ChatMediaActivity.this, pending.getSender(),
                             pending.getText(), sigType);
 
-                    final String finalDecrypted = decrypted;
+                    com.duoshield.app.crypto.SealedMediaEnvelope.Payload sealedMedia =
+                            com.duoshield.app.crypto.SealedMediaEnvelope.parse(decrypted);
+                    final String finalDecrypted = (sealedMedia != null) ? "" : decrypted;
+                    final String resolvedMediaKey = (sealedMedia != null && sealedMedia.mediaKey != null)
+                            ? sealedMedia.mediaKey : pending.getMediaKey();
+                    final String resolvedCaption = (sealedMedia != null && sealedMedia.caption != null)
+                            ? sealedMedia.caption : pending.caption;
+                    final String resolvedMediaItems = (sealedMedia != null && sealedMedia.mediaItems != null)
+                            ? sealedMedia.mediaItems : pending.mediaItems;
+
                     runOnUiThread(() -> adapter.updateMessage(id, m -> {
                         m.setText(finalDecrypted);
                         m.setEncrypted(false);
+                        if (resolvedMediaKey != null) m.setMediaKey(resolvedMediaKey);
+                        if (resolvedCaption != null) m.setCaption(resolvedCaption);
+                        if (resolvedMediaItems != null) m.setMediaItems(resolvedMediaItems);
                         if ("decrypt_failed".equals(m.getStatus())) m.setStatus("sent");
                     }));
 
                     Message toSave = new Message(
                             pending.getId(), pending.getConversationId(), pending.getSender(),
-                            decrypted, pending.getTimestamp(), false,
+                            finalDecrypted, pending.getTimestamp(), false,
                             pending.getMediaUrl(), pending.getMediaType());
                     if (pending.getReplyToId()    != null) toSave.setReplyToId(pending.getReplyToId());
                     if (pending.getReplyPreview() != null) toSave.setReplyPreview(pending.getReplyPreview());
                     toSave.setExpiresAt(pending.getExpiresAt());
                     if (pending.getStatus() != null) toSave.setStatus(pending.getStatus());
-                    if (pending.getMediaKey() != null) toSave.setMediaKey(pending.getMediaKey());
+                    if (resolvedMediaKey != null) toSave.setMediaKey(resolvedMediaKey);
                     if (pending.getThumb()    != null) toSave.setThumb(pending.getThumb());
                     toSave.setChunked(pending.isChunked());
                     toSave.forwarded = pending.forwarded;
                     toSave.edited = pending.edited;
                     toSave.starred = pending.starred;
-                    toSave.caption = pending.caption;
-                    toSave.mediaItems = pending.mediaItems;
+                    toSave.caption = resolvedCaption;
+                    toSave.mediaItems = resolvedMediaItems;
                     toSave.amplitudesCsv = pending.amplitudesCsv;
+                    toSave.setDurationMs(pending.getDurationMs());
                     AppDatabase.getInstance(ChatMediaActivity.this).messageDao().insert(toSave);
                     BackupManager.backup(ChatMediaActivity.this, toSave);
                     Log.d(TAG, "retryPendingDecryption: OK msg=" + id + " sigType=" + sigType);

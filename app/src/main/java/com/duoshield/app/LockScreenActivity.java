@@ -78,8 +78,8 @@ public class LockScreenActivity extends AppCompatActivity {
         super.onCreate(savedInstanceState);
         BackPressGuard.block(this); // user must authenticate
 
-        // S08-H2: honor the "Allow screenshots" preference (secure by default) on the
-        // PIN-entry screen instead of unconditionally allowing screenshots here too.
+        // S08-H2: apply the current app-wide screenshot-allowed policy here too;
+        // legacy per-install preferences are intentionally ignored.
         BaseActivity.applyScreenshotSecurity(this);
 
         setContentView(R.layout.activity_lock_screen);

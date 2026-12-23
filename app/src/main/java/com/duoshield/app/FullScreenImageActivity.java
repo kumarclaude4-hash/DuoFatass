@@ -42,6 +42,9 @@ public class FullScreenImageActivity extends BaseActivity {
     public static final String EXTRA_MESSAGE_ID  = "forward_message_id";
     /** When true, this is a bare profile-photo view: no chrome at all, tap/back to dismiss. */
     public static final String EXTRA_IS_PROFILE_PHOTO = "is_profile_photo";
+    /** Pending reply handoff consumed by ChatMediaActivity.onResume() when Reply is tapped. */
+    public static volatile String pendingReplyConversationId;
+    public static volatile String pendingReplyMessageId;
 
     private PhotoView   photoView;
     private ProgressBar progressBar;
@@ -113,6 +116,8 @@ public class FullScreenImageActivity extends BaseActivity {
             ImageButton btnRotate = findViewById(R.id.btn_rotate);
             if (btnRotate != null) btnRotate.setOnClickListener(rotate);
 
+            bindBottomComposer();
+
             // Single tap on the photo toggles the chrome (immersive, like WhatsApp/Telegram).
             // PhotoView surfaces this via its own tap listener so it never fights pinch/zoom.
             if (photoView != null) {
@@ -181,6 +186,68 @@ public class FullScreenImageActivity extends BaseActivity {
             return false;
         });
         popup.show();
+    }
+
+    private void bindBottomComposer() {
+        View replyCapsule  = findViewById(R.id.reply_capsule);
+        View btnHeart      = findViewById(R.id.btn_react_heart);
+        View btnLaugh      = findViewById(R.id.btn_react_laugh);
+        View btnReactMore  = findViewById(R.id.btn_react_more);
+
+        String conversationId = getIntent().getStringExtra(EXTRA_CONVERSATION_ID);
+        String myUid          = getIntent().getStringExtra(EXTRA_MY_UID);
+        String messageId      = getIntent().getStringExtra(EXTRA_MESSAGE_ID);
+        boolean hasChatCtx    = conversationId != null && !conversationId.isEmpty()
+                && myUid != null && !myUid.isEmpty()
+                && messageId != null && !messageId.isEmpty();
+
+        if (!hasChatCtx) {
+            if (replyCapsule != null && replyCapsule.getParent() instanceof View) {
+                ((View) replyCapsule.getParent()).setVisibility(View.GONE);
+            }
+            return;
+        }
+
+        if (replyCapsule != null) {
+            replyCapsule.setOnClickListener(v -> {
+                pendingReplyConversationId = conversationId;
+                pendingReplyMessageId = messageId;
+                finish();
+            });
+        }
+        if (btnHeart != null) {
+            btnHeart.setOnClickListener(v -> sendQuickReaction(conversationId, myUid, messageId, "❤️"));
+        }
+        if (btnLaugh != null) {
+            btnLaugh.setOnClickListener(v -> sendQuickReaction(conversationId, myUid, messageId, "😂"));
+        }
+        if (btnReactMore != null) {
+            btnReactMore.setOnClickListener(v -> {
+                final String[] emojis = {"❤️", "😂", "😮", "😢", "🙏", "👍", "🔥", "🎉"};
+                new androidx.appcompat.app.AlertDialog.Builder(this)
+                        .setTitle("React")
+                        .setItems(emojis, (dialog, which) ->
+                                sendQuickReaction(conversationId, myUid, messageId, emojis[which]))
+                        .show();
+            });
+        }
+    }
+
+    private void sendQuickReaction(String conversationId, String myUid, String messageId, String emoji) {
+        com.google.firebase.firestore.FirebaseFirestore.getInstance()
+                .collection("chats").document(conversationId)
+                .collection("messages").document(messageId)
+                .update("reactions." + myUid, emoji)
+                .addOnSuccessListener(unused -> {
+                    if (!isFinishing() && !isDestroyed()) {
+                        Toast.makeText(this, "Reacted " + emoji, Toast.LENGTH_SHORT).show();
+                    }
+                })
+                .addOnFailureListener(e -> {
+                    if (!isFinishing() && !isDestroyed()) {
+                        Toast.makeText(this, "Could not add reaction", Toast.LENGTH_SHORT).show();
+                    }
+                });
     }
 
     private void forwardImage() {

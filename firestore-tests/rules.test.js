@@ -253,8 +253,8 @@ describe('/users/{uid}/public_keys/{doc}', () => {
     await assertFails(asAnon().doc('users/alice/public_keys/bundle').get());
   });
 
-  test('owner can create their key bundle', async () => {
-    await assertSucceeds(
+  test('owner cannot directly create key bundle (server /signal/* only)', async () => {
+    await assertFails(
       asUser('carol').doc('users/carol/public_keys/bundle').set({
         identityKey: 'ik_carol',
         preKeys: [],
@@ -340,8 +340,8 @@ describe('/users/{uid}/public_keys/{doc}', () => {
     );
   });
 
-  test('owner can delete their key bundle', async () => {
-    await assertSucceeds(
+  test('owner cannot directly delete key bundle (server /signal/* only)', async () => {
+    await assertFails(
       asUser('alice').doc('users/alice/public_keys/bundle').delete()
     );
   });
@@ -671,8 +671,11 @@ describe('/groups/{groupId}', () => {
     );
   });
 
-  test('member can update the group', async () => {
+  test('non-creator member can nudge lastActivity but cannot rename the group', async () => {
     await assertSucceeds(
+      asUser('bob').doc(`groups/${GROUP_ID}`).update({ lastActivity: 123456 })
+    );
+    await assertFails(
       asUser('bob').doc(`groups/${GROUP_ID}`).update({ name: 'Renamed' })
     );
   });
@@ -683,9 +686,9 @@ describe('/groups/{groupId}', () => {
     );
   });
 
-  test('member can update other fields as long as createdBy is unchanged', async () => {
+  test('creator can rename the group as long as createdBy is unchanged', async () => {
     await assertSucceeds(
-      asUser('bob').doc(`groups/${GROUP_ID}`).update({
+      asUser('alice').doc(`groups/${GROUP_ID}`).update({
         name: 'Renamed Again',
         createdBy: 'alice',
       })
@@ -934,8 +937,8 @@ describe('/calls/{callId}', () => {
   const CHAT_ID_AC    = 'chat_alice_carol';
 
   beforeEach(async () => {
-    await seed(`chats/${CHAT_ID_AB}`, { participants: ['alice', 'bob']   });
-    await seed(`chats/${CHAT_ID_AC}`, { participants: ['alice', 'carol'] });
+    await seed(`chats/${CHAT_ID_AB}`, { participants: ['alice', 'bob'],   acceptedBy: ['alice', 'bob']   });
+    await seed(`chats/${CHAT_ID_AC}`, { participants: ['alice', 'carol'], acceptedBy: ['alice', 'carol'] });
     // Seed the pre-existing call used by read/update tests.
     await seed(`calls/${CALL_ID}`, {
       callerId: 'alice',

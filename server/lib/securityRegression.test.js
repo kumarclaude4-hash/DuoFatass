@@ -45,3 +45,56 @@ test("Signal pre-key append persists and advances a server-owned high-water mark
   assert.match(claimHandler, /getPreKeyHighWaterMark/);
 });
 
+
+
+test("isAccountLocked is enforced across all authenticated business endpoints", () => {
+  const fs = require("fs");
+  const path = require("path");
+  const src = fs.readFileSync(path.join(__dirname, "..", "index.js"), "utf8");
+  const routes = [
+    'req.url === "/createChat"',
+    'req.url === "/mediaToken"',
+    'req.url === "/turnCredentials"',
+    'req.url === "/linkPreview"',
+    'req.url === "/removeGroupMember"',
+    'req.url === "/sealed-relay"',
+  ];
+  for (const route of routes) {
+    const start = src.indexOf(route);
+    assert.ok(start !== -1, `Route not found: ${route}`);
+    const slice = src.slice(start, start + 2500);
+    assert.ok(
+      slice.includes("isAccountLocked("),
+      `Expected isAccountLocked() check inside ${route}`
+    );
+  }
+});
+
+test("/createChat runs transactionally with acceptedBy and blocks self-chats", () => {
+  const fs = require("fs");
+  const path = require("path");
+  const src = fs.readFileSync(path.join(__dirname, "..", "index.js"), "utf8");
+  const start = src.indexOf('req.url === "/createChat"');
+  assert.ok(start !== -1);
+  const slice = src.slice(start, start + 6000);
+  assert.ok(slice.includes("myUid === partnerUid"), "Must reject self-chat creation");
+  assert.ok(slice.includes("db.runTransaction("), "Must use Firestore transaction");
+  assert.ok(slice.includes("acceptedBy"), "Must record per-caller acceptedBy");
+  assert.ok(slice.includes("!existing.exists"), "Must not overwrite partnerName_<myUid> on existing chat");
+});
+
+test("firestore.rules enforces hardened authorization and duress invariants", () => {
+  const fs = require("fs");
+  const path = require("path");
+  const rules = fs.readFileSync(path.join(__dirname, "..", "..", "firestore.rules"), "utf8");
+  assert.ok(rules.includes("allow create: if false;\n        allow update: if false;\n        allow delete: if false;"),
+    "public_keys must deny all direct client mutations");
+  assert.ok(rules.includes("acceptedBy") && rules.includes("request.resource.data.calleeId in"),
+    "calls create must require bilateral acceptedBy");
+  assert.ok(rules.includes("request.resource.data.callerId == resource.data.callerId"),
+    "calls update must pin callerId immutable");
+  assert.ok(rules.includes("request.resource.data.senderId == request.auth.uid"),
+    "calls/chat create must authenticate senderId");
+  assert.ok(rules.includes("affectedKeys().hasOnly(['lastActivity'])"),
+    "non-creator group updates must be restricted to lastActivity");
+});

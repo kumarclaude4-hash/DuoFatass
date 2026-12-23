@@ -80,23 +80,6 @@
         android:paddingTop="8dp"
         android:paddingBottom="8dp"/>
 
-    <!-- Typing bar -->
-    <LinearLayout
-        android:id="@+id/row_typing"
-        android:layout_width="match_parent"
-        android:layout_height="wrap_content"
-        android:paddingStart="16dp"
-        android:paddingBottom="4dp"
-        android:visibility="gone">
-        <TextView
-            android:layout_width="wrap_content"
-            android:layout_height="wrap_content"
-            android:text="Someone is typing…"
-            android:textColor="@color/accent"
-            android:textSize="12sp"
-            android:textStyle="italic"/>
-    </LinearLayout>
-
     <View
         android:layout_width="match_parent"
         android:layout_height="1dp"

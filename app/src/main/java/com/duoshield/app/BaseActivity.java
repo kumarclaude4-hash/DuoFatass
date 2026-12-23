@@ -41,19 +41,16 @@ public class BaseActivity extends AppCompatActivity {
 
     /**
      * Product policy: screenshots are allowed on every app screen until the app
-     * is finalized. Never re-enable FLAG_SECURE without an explicit product decision.
-     *
-     * <p>Legacy app_screenshot_enabled preferences are intentionally ignored so
-     * existing installs cannot silently restore screenshot blocking.
+     * is finalized. Legacy app_screenshot_enabled preferences are intentionally
+     * ignored so existing installs cannot silently restore screenshot blocking.
      */
     public static final boolean SCREENSHOTS_ALLOWED_BY_DEFAULT = true;
 
     /**
-     * Enforces the app-wide capture policy for an Activity window.
+     * Applies the app-wide screenshot policy to an Activity window.
      *
-     * <p>Android's FLAG_SECURE blocks screenshots as well as screen recording and
-     * recents thumbnails. The current product policy permits capture everywhere,
-     * so always clear the flag regardless of any legacy preference value.
+     * <p>Android's FLAG_SECURE also blocks screen recording and recents previews,
+     * so clear it app-wide while capture remains intentionally allowed.
      */
     static void applyScreenshotSecurity(android.app.Activity activity) {
         activity.getWindow().clearFlags(WindowManager.LayoutParams.FLAG_SECURE);
@@ -92,7 +89,17 @@ public class BaseActivity extends AppCompatActivity {
                 return;
             }
             // Not an intentional sign-out — Firebase SDK may still be restoring
-            // its session.  Do NOT redirect; preserve bgTs for lock/sign-out timing.
+            // its session. Fail closed on local PIN lock so cached Room UI is never
+            // exposed while FirebaseAuth.getCurrentUser() is transiently null.
+            if (PinManager.hasPinSet(this) && AppLockManager.shouldLock(this)) {
+                LockScreenCover.show(this);
+                if (!lockScreenActive) {
+                    lockScreenActive = true;
+                    Intent intent = new Intent(this, LockScreenActivity.class);
+                    intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TOP);
+                    startActivity(intent);
+                }
+            }
             return;
         }
 

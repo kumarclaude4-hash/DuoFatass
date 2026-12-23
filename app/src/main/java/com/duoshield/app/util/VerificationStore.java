@@ -5,6 +5,7 @@ import android.content.SharedPreferences;
 
 import java.text.DateFormat;
 import java.util.Date;
+import java.util.Locale;
 
 /**
  * Durable record of manual safety-number (key fingerprint) verifications.
@@ -37,30 +38,78 @@ public final class VerificationStore {
     private static final String KEY_AT_PREFIX = "verified_at_";
     private static final String KEY_FP_PREFIX = "verified_fp_";
     /** Written by DuoShieldSignalStore when a partner's identity key changes. */
-    private static final String KEY_CHANGED_PREFIX = "safety_num_changed_";
+    private static final String KEY_CHANGED_PREFIX  = "safety_num_changed_";
+    /** Written when a manual QR fingerprint scan explicitly fails to match (UX-2). */
+    private static final String KEY_MISMATCH_PREFIX = "safety_num_mismatch_";
+
+    /** Optional seam for plain-JVM unit tests; always null in production. */
+    private static volatile SharedPreferences testPrefsOverride;
 
     private VerificationStore() {}
 
+    static void setPrefsOverrideForUnitTests(SharedPreferences override) {
+        testPrefsOverride = override;
+    }
+
+    static void clearPrefsOverrideForUnitTests() {
+        testPrefsOverride = null;
+    }
+
     private static SharedPreferences prefs(Context ctx) {
+        SharedPreferences override = testPrefsOverride;
+        if (override != null) return override;
         return ctx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
     }
 
     /**
-     * Records a successful fingerprint match for {@code uid} and clears the
-     * safety-number-changed warning in the same commit.
+     * Records a successful fingerprint match for {@code uid} and clears both the
+     * safety-number-changed and QR-mismatch warnings in the same commit.
      *
      * @param fingerprintHex the full fingerprint hex that matched, or {@code null} if
      *                       unavailable (the verification is still recorded).
      */
     public static void markVerified(Context ctx, String uid, String fingerprintHex) {
-        if (ctx == null || uid == null) return;
+        if ((ctx == null && testPrefsOverride == null) || uid == null) return;
         SharedPreferences.Editor e = prefs(ctx).edit()
                 .putLong(KEY_AT_PREFIX + uid, System.currentTimeMillis())
-                .remove(KEY_CHANGED_PREFIX + uid);
+                .remove(KEY_CHANGED_PREFIX + uid)
+                .remove(KEY_MISMATCH_PREFIX + uid);
         if (fingerprintHex != null) {
-            e.putString(KEY_FP_PREFIX + uid, fingerprintHex.toLowerCase());
+            e.putString(KEY_FP_PREFIX + uid, fingerprintHex.toLowerCase(Locale.ROOT));
         }
         e.apply();
+    }
+
+    /**
+     * Records a failed manual QR fingerprint verification (UX-2): voids any prior
+     * verification for {@code uid} and persists both {@code safety_num_changed_<uid>}
+     * and {@code safety_num_mismatch_<uid>} so the conversation displays a persistent,
+     * dismiss-resistant warning banner until the user successfully re-verifies.
+     */
+    public static void markMismatch(Context ctx, String uid) {
+        if ((ctx == null && testPrefsOverride == null) || uid == null) return;
+        prefs(ctx).edit()
+                .remove(KEY_AT_PREFIX + uid)
+                .remove(KEY_FP_PREFIX + uid)
+                .putBoolean(KEY_CHANGED_PREFIX + uid, true)
+                .putBoolean(KEY_MISMATCH_PREFIX + uid, true)
+                .apply();
+    }
+
+    /** @return true when the most recent QR fingerprint scan for {@code uid} failed to match. */
+    public static boolean isMismatch(Context ctx, String uid) {
+        if ((ctx == null && testPrefsOverride == null) || uid == null) return false;
+        return prefs(ctx).getBoolean(KEY_MISMATCH_PREFIX + uid, false);
+    }
+
+    /**
+     * @return true when {@code uid} has an unresolved key-change or QR-mismatch warning.
+     */
+    public static boolean isSafetyNumberChanged(Context ctx, String uid) {
+        if ((ctx == null && testPrefsOverride == null) || uid == null) return false;
+        SharedPreferences p = prefs(ctx);
+        return p.getBoolean(KEY_CHANGED_PREFIX + uid, false)
+                || p.getBoolean(KEY_MISMATCH_PREFIX + uid, false);
     }
 
     /**
@@ -70,7 +119,7 @@ public final class VerificationStore {
      * {@code DuoShieldSignalStore}, which sets it on the same event.
      */
     public static void clearVerification(Context ctx, String uid) {
-        if (ctx == null || uid == null) return;
+        if ((ctx == null && testPrefsOverride == null) || uid == null) return;
         prefs(ctx).edit()
                 .remove(KEY_AT_PREFIX + uid)
                 .remove(KEY_FP_PREFIX + uid)
@@ -84,13 +133,13 @@ public final class VerificationStore {
 
     /** @return epoch millis of the verification, or {@code 0} if never verified. */
     public static long getVerifiedAt(Context ctx, String uid) {
-        if (ctx == null || uid == null) return 0L;
+        if ((ctx == null && testPrefsOverride == null) || uid == null) return 0L;
         return prefs(ctx).getLong(KEY_AT_PREFIX + uid, 0L);
     }
 
     /** @return the fingerprint hex that was verified, or {@code null}. */
     public static String getVerifiedFingerprint(Context ctx, String uid) {
-        if (ctx == null || uid == null) return null;
+        if ((ctx == null && testPrefsOverride == null) || uid == null) return null;
         return prefs(ctx).getString(KEY_FP_PREFIX + uid, null);
     }
 

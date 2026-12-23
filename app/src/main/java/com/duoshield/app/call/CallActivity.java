@@ -1489,20 +1489,34 @@ public class CallActivity extends AppCompatActivity implements CallSession.UiHoo
         if (isInPictureInPictureMode()) return;
         TurnBandwidthTracker tracker = TurnBandwidthTracker.get(this);
 
+        if (tracker.isLimitReached() || tracker.isNearLimit()) {
+            android.graphics.drawable.Drawable warnIcon =
+                    ContextCompat.getDrawable(this, R.drawable.ic_warning);
+            if (warnIcon != null) {
+                warnIcon = warnIcon.mutate();
+                int sz = (int) (16 * getResources().getDisplayMetrics().density);
+                warnIcon.setBounds(0, 0, sz, sz);
+                warnIcon.setTint(0xFFFFD54F);
+                tvTurnWarningText.setCompoundDrawablePadding(
+                        (int) (8 * getResources().getDisplayMetrics().density));
+                tvTurnWarningText.setCompoundDrawablesRelative(warnIcon, null, null, null);
+            }
+        }
         if (tracker.isLimitReached()) {
             tvTurnWarningText.setText(
-                    "⚠\uFE0F This device reached its 80 GB monthly TURN egress budget. "
+                    "This device reached its 80 GB monthly TURN egress budget. "
                     + "This call uses direct connection only — it may not connect on mobile data or corporate networks.");
             bannerTurnWarning.setBackgroundColor(0xCC8B1A00);
             bannerTurnWarning.setVisibility(View.VISIBLE);
         } else if (tracker.isNearLimit()) {
             tvTurnWarningText.setText(
-                    "⚠\uFE0F Estimated TURN egress is above 70 GB this month ("
+                    "Estimated TURN egress is above 70 GB this month ("
                     + tracker.getSummary() + "). "
                     + "Calls may stop relaying near month end.");
             bannerTurnWarning.setBackgroundColor(0xCC7B2F00);
             bannerTurnWarning.setVisibility(View.VISIBLE);
         } else {
+            tvTurnWarningText.setCompoundDrawablesRelative(null, null, null, null);
             bannerTurnWarning.setVisibility(View.GONE);
         }
     }

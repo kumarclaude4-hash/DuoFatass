@@ -114,7 +114,8 @@ public class MessageBuilder {
                             previewFor(text));
                         if (guard.reserveWrite(1)) {
                             FirebaseFirestore.getInstance().collection("chats").document(convId)
-                                .update("lastActivity", FieldValue.serverTimestamp());
+                                .update("lastActivity", FieldValue.serverTimestamp(),
+                                        "acceptedBy", FieldValue.arrayUnion(myUid));
                         }
                     })
                     .addOnFailureListener(e -> {

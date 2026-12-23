@@ -100,6 +100,8 @@ public class GroupChatActivity extends BaseActivity {
     // ── Firebase ──────────────────────────────────────────────────────────────
     private FirebaseFirestore  db;
     private ListenerRegistration msgListener;
+    private ListenerRegistration keyListener;
+    private volatile String lastAppliedKeyCiphertext;
     private com.google.firebase.Timestamp latestKnownTimestamp;
 
     // ── UI ────────────────────────────────────────────────────────────────────
@@ -216,8 +218,8 @@ public class GroupChatActivity extends BaseActivity {
                     new java.util.Date(persistedServerMs));
         }
 
-        // Screenshot capture is intentionally allowed across every app screen
-        // until finalization; the Application lifecycle policy clears FLAG_SECURE.
+        // Screenshot capture is intentionally allowed across every app screen until finalization.
+        // enforced by BaseActivity and the Application lifecycle policy.
 
         // ── Views ──────────────────────────────────────────────────────────
         TextView tvGroupName   = findViewById(R.id.tv_group_name);
@@ -335,6 +337,7 @@ public class GroupChatActivity extends BaseActivity {
     @Override
     protected void onStart() {
         super.onStart();
+        listenForGroupKeyRotation();
         if (groupKey != null && msgListener == null) listenForMessages();
     }
 
@@ -349,6 +352,7 @@ public class GroupChatActivity extends BaseActivity {
         NotificationVisibility.leaveConversation(groupId, this);
         super.onStop();
         if (msgListener != null) { msgListener.remove(); msgListener = null; }
+        if (keyListener != null) { keyListener.remove(); keyListener = null; }
     }
 
     @Override protected void onDestroy() {
@@ -367,6 +371,47 @@ public class GroupChatActivity extends BaseActivity {
      * Called when no local group key is stored. Fetches the Signal-encrypted
      * group key from Firestore, decrypts it, and saves it to Room.
      */
+    /**
+     * Watches /groups/{groupId}/keys/{myUid} for post-compromise key rotations pushed
+     * by the group creator when a member is removed. Updates groupKey in memory and Room
+     * seamlessly so remaining members never get stuck on a stale key.
+     */
+    private void listenForGroupKeyRotation() {
+        if (keyListener != null || groupId == null || myUid == null) return;
+        if (lastAppliedKeyCiphertext == null) {
+            lastAppliedKeyCiphertext = getSharedPreferences("duoshield_prefs", MODE_PRIVATE)
+                    .getString("group_key_ct_" + groupId, null);
+        }
+        keyListener = db.collection("groups").document(groupId)
+                .collection("keys").document(myUid)
+                .addSnapshotListener((snap, err) -> {
+                    if (err != null || snap == null || !snap.exists()) return;
+                    String encryptedKey = snap.getString("encryptedKey");
+                    Object sigTypeObj   = snap.get("sigType");
+                    String sender       = snap.getString("senderUid");
+                    if (encryptedKey == null || sigTypeObj == null || sender == null) return;
+                    if (encryptedKey.equals(lastAppliedKeyCiphertext)) return;
+                    if (!GroupKeyAuthorizationPolicy.isAuthorizedCreator(creatorUid, sender)) return;
+                    int sigType = sigTypeObj instanceof Number ? ((Number) sigTypeObj).intValue() : 2;
+                    executor.execute(() -> {
+                        try {
+                            String decrypted = SignalCipherHelper.decrypt(this, sender, encryptedKey, sigType);
+                            lastAppliedKeyCiphertext = encryptedKey;
+                            getSharedPreferences("duoshield_prefs", MODE_PRIVATE)
+                                    .edit().putString("group_key_ct_" + groupId, encryptedKey).apply();
+                            boolean hadKey = (groupKey != null);
+                            groupKey = decrypted;
+                            localDb.groupDao().updateGroupKey(groupId, groupKey);
+                            if (!hadKey) {
+                                seedFromRoom();
+                            }
+                        } catch (Exception e) {
+                            Log.w(TAG, "Group key rotation decrypt failed (" + com.duoshield.app.util.LogRedact.error(e) + ")");
+                        }
+                    });
+                });
+    }
+
     private void fetchGroupKey() {
         FirebaseCostGuard guard = FirebaseCostGuard.getInstance(this);
         if (!guard.reserveRead(1)) {
@@ -424,6 +469,9 @@ public class GroupChatActivity extends BaseActivity {
                   try {
                       String decrypted = SignalCipherHelper.decrypt(
                               this, sender, encryptedKey, sigType);
+                      lastAppliedKeyCiphertext = encryptedKey;
+                      getSharedPreferences("duoshield_prefs", MODE_PRIVATE)
+                              .edit().putString("group_key_ct_" + groupId, encryptedKey).apply();
                       groupKey = decrypted;
                       localDb.groupDao().updateGroupKey(groupId, groupKey);
                       seedFromRoom();
@@ -571,16 +619,24 @@ public class GroupChatActivity extends BaseActivity {
                     Log.e(TAG, "Decrypt failed for msg " + com.duoshield.app.util.LogRedact.metadata(id) + " (" + com.duoshield.app.util.LogRedact.error(ex) + ")");
                     plain = "[Decryption failed]";
                 }
-                final String displayPlain = plain;
+                com.duoshield.app.crypto.SealedMediaEnvelope.Payload sealedMedia =
+                        com.duoshield.app.crypto.SealedMediaEnvelope.parse(plain);
+                final String displayPlain = (sealedMedia != null) ? "" : plain;
+                final String resolvedMediaKey = (sealedMedia != null && sealedMedia.mediaKey != null)
+                        ? sealedMedia.mediaKey : mediaKey;
+                final String resolvedCaption = (sealedMedia != null && sealedMedia.caption != null)
+                        ? sealedMedia.caption : caption;
+                final String resolvedMediaItems = (sealedMedia != null && sealedMedia.mediaItems != null)
+                        ? sealedMedia.mediaItems : mediaItems;
 
                 // Build Message — include media fields when present
                 final Message msg;
                 if (mType != null) {
                     msg = new Message(id, groupId, sender, displayPlain, tsMs, false, mediaPath, mType);
-                    msg.setMediaKey(mediaKey);
+                    msg.setMediaKey(resolvedMediaKey);
                     if (mediaThumb != null) msg.setThumb(mediaThumb);
-                    if (mediaItems != null && !mediaItems.isEmpty()) msg.setMediaItems(mediaItems);
-                    if (caption != null && !caption.isEmpty()) msg.setCaption(caption);
+                    if (resolvedMediaItems != null && !resolvedMediaItems.isEmpty()) msg.setMediaItems(resolvedMediaItems);
+                    if (resolvedCaption != null && !resolvedCaption.isEmpty()) msg.setCaption(resolvedCaption);
                 } else {
                     msg = new Message(id, groupId, sender, displayPlain, tsMs, false);
                 }
@@ -592,12 +648,12 @@ public class GroupChatActivity extends BaseActivity {
                 final Message toRoom;
                 if (mType != null) {
                     toRoom = new Message(id, groupId, sender, displayPlain, tsMs, false, mediaPath, mType);
-                    toRoom.setMediaKey(mediaKey);
+                    toRoom.setMediaKey(resolvedMediaKey);
                     // Persist the stamp too, so reopening the chat offline still paints a
                     // preview instead of an empty bubble.
                     if (mediaThumb != null) toRoom.setThumb(mediaThumb);
-                    if (mediaItems != null && !mediaItems.isEmpty()) toRoom.setMediaItems(mediaItems);
-                    if (caption != null && !caption.isEmpty()) toRoom.setCaption(caption);
+                    if (resolvedMediaItems != null && !resolvedMediaItems.isEmpty()) toRoom.setMediaItems(resolvedMediaItems);
+                    if (resolvedCaption != null && !resolvedCaption.isEmpty()) toRoom.setCaption(resolvedCaption);
                 } else {
                     toRoom = new Message(id, groupId, sender, displayPlain, tsMs, false);
                 }
@@ -1211,18 +1267,33 @@ public class GroupChatActivity extends BaseActivity {
         knownIds.add(msgId);
         scrollToBottom();
 
+        String sealedText;
+        try {
+            byte[] aad = GroupCipherHelper.buildAad(groupId, myUid, msgId);
+            String envelope = com.duoshield.app.crypto.SealedMediaEnvelope.encode(mediaKey, caption, null);
+            sealedText = GroupCipherHelper.encrypt(envelope, groupKey, aad);
+        } catch (Exception ex) {
+            Log.e(TAG, "Group media key seal failed (" + com.duoshield.app.util.LogRedact.error(ex) + ")");
+            runOnUiThread(() -> {
+                optimistic.setStatus("failed");
+                adapter.updateMessage(msgId, m -> m.setStatus("failed"));
+                Toast.makeText(this, "Could not encrypt media key", Toast.LENGTH_SHORT).show();
+            });
+            B2StorageHelper.deleteFileAsync(storagePath);
+            return;
+        }
+
         Map<String, Object> doc = new HashMap<>();
         doc.put("id",          msgId);
         doc.put("sender",      myUid);
-        doc.put("text",        "");
+        doc.put("text",        sealedText);
+        doc.put("aadV1",       true);
         doc.put("isEncrypted", true);
         doc.put("type",        mediaType);
         doc.put("mediaType",   mediaType);
         doc.put("path",        storagePath);
-        doc.put("mediaKey",    mediaKey);
         doc.put("status",      "sent");
         doc.put("timestamp",   FieldValue.serverTimestamp());
-        if (caption != null && !caption.isEmpty()) doc.put("caption", caption);
         // Omitted entirely when absent — an empty string would cost bytes on every
         // listener delivery, for every member of the group, for no benefit.
         if (sealedThumb != null && !sealedThumb.isEmpty()) doc.put("thumb", sealedThumb);
@@ -1300,17 +1371,32 @@ public class GroupChatActivity extends BaseActivity {
         knownIds.add(msgId);
         scrollToBottom();
 
+        String sealedAlbumText;
+        try {
+            byte[] aad = GroupCipherHelper.buildAad(groupId, myUid, msgId);
+            String envelope = com.duoshield.app.crypto.SealedMediaEnvelope.encode(null, caption, mediaItems);
+            sealedAlbumText = GroupCipherHelper.encrypt(envelope, groupKey, aad);
+        } catch (Exception ex) {
+            Log.e(TAG, "Group album seal failed (" + com.duoshield.app.util.LogRedact.error(ex) + ")");
+            runOnUiThread(() -> {
+                optimistic.setStatus("failed");
+                adapter.updateMessage(msgId, m -> m.setStatus("failed"));
+                Toast.makeText(this, "Could not encrypt album keys", Toast.LENGTH_SHORT).show();
+            });
+            cleanupUnpublishedGroupAlbumMedia(items);
+            return;
+        }
+
         Map<String, Object> doc = new HashMap<>();
         doc.put("id", msgId);
         doc.put("sender", myUid);
-        doc.put("text", "");
+        doc.put("text", sealedAlbumText);
+        doc.put("aadV1", true);
         doc.put("isEncrypted", true);
         doc.put("type", "album");
         doc.put("mediaType", "album");
-        doc.put("mediaItems", mediaItems);
         doc.put("status", "sent");
         doc.put("timestamp", FieldValue.serverTimestamp());
-        if (caption != null && !caption.isEmpty()) doc.put("caption", caption);
 
         FirebaseCostGuard guard = FirebaseCostGuard.getInstance(this);
         if (!guard.reserveWrite(1)) {
@@ -1588,6 +1674,7 @@ public class GroupChatActivity extends BaseActivity {
                     kd.put("encryptedKey", r.ciphertextB64);
                     kd.put("sigType",      r.sigType);
                     kd.put("senderUid",    myUid);
+                    kd.put("rotatedAt",    FieldValue.serverTimestamp());
                     db.collection("groups").document(groupId)
                       .collection("keys").document(uid)
                       .set(kd);

@@ -40,8 +40,8 @@ public class MainActivity extends AppCompatActivity {
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
-        // S08-H2: honor the "Allow screenshots" preference (secure by default)
-        // instead of unconditionally allowing screenshots on this screen.
+        // S08-H2: apply the current app-wide policy, which allows screenshots
+        // until finalization; legacy per-install preferences are ignored.
         BaseActivity.applyScreenshotSecurity(this);
 
         FrameLayout splash = new FrameLayout(this);
@@ -172,6 +172,7 @@ public class MainActivity extends AppCompatActivity {
                 Log.i("MainActivity", "route: → SetupPinActivity (interrupted mid-setup) uid=" + myUid);
                 Intent setupIntent = new Intent(this, SetupPinActivity.class);
                 setupIntent.putExtra(SetupPinActivity.EXTRA_ACCOUNT_CREATED, true);
+                setupIntent.putExtra(SetupPinActivity.EXTRA_RESUMED_SETUP, true);
                 startActivity(setupIntent);
                 finish();
                 return;

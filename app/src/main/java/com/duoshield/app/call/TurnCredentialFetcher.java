@@ -46,7 +46,9 @@ public class TurnCredentialFetcher {
     private static final int  MAX_RETRIES       = 3;
     private static final long RETRY_DELAY_MS    = 2_000L;
 
-    private static final OkHttpClient CLIENT = new OkHttpClient.Builder()
+    private static final OkHttpClient CLIENT = com.duoshield.app.util.CertificatePinnerHelper.applyIfConfigured(
+            new OkHttpClient.Builder()
+            .connectionSpecs(java.util.Collections.singletonList(okhttp3.ConnectionSpec.MODERN_TLS)))
             .connectTimeout(8, TimeUnit.SECONDS)
             .readTimeout(8, TimeUnit.SECONDS)
             .build();

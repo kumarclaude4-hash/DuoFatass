@@ -25,6 +25,7 @@ const ROUTES = [
   "/signal/appendPreKeys",
   "/signal/updatePreKey",
   "/signal/claimPreKey",
+  "/sealed-relay",
 ];
 
 function handlerFor(marker) {
@@ -65,6 +66,7 @@ const RATE_LIMIT_KEY_BY_ROUTE = {
   "/signal/appendPreKeys": "signalAppendPreKeys",
   "/signal/updatePreKey": "signalUpdatePreKey",
   "/signal/claimPreKey": "signalClaimPreKey",
+  "/sealed-relay": "sealedRelay",
 };
 
 for (const route of ROUTES) {

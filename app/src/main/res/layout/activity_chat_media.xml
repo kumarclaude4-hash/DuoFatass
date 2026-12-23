@@ -21,10 +21,10 @@
 
         <ImageView
             android:id="@+id/btnBack"
-            android:layout_width="44dp"
-            android:layout_height="44dp"
+            android:layout_width="48dp"
+            android:layout_height="48dp"
             android:src="@drawable/ic_arrow_back"
-            android:padding="10dp"
+            android:padding="12dp"
             app:tint="@color/text_primary"
             android:clickable="true"
             android:focusable="true"
@@ -73,18 +73,36 @@
             android:layout_weight="1"
             android:orientation="vertical">
 
-            <TextView
-                android:id="@+id/tvPartnerName"
+            <LinearLayout
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
-                android:text=""
-                android:textColor="@color/text_primary"
-                android:textSize="16sp"
-                android:textStyle="bold"
-                android:fontFamily="sans-serif-medium"
-                android:letterSpacing="-0.01"
-                android:maxLines="1"
-                android:ellipsize="end"/>
+                android:orientation="horizontal"
+                android:gravity="center_vertical">
+
+                <TextView
+                    android:id="@+id/tvPartnerName"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:text=""
+                    android:textColor="@color/text_primary"
+                    android:textSize="16sp"
+                    android:textStyle="bold"
+                    android:fontFamily="sans-serif-medium"
+                    android:letterSpacing="-0.01"
+                    android:maxLines="1"
+                    android:ellipsize="end"/>
+
+                <!-- UX-1: durable verified shield in chat toolbar -->
+                <ImageView
+                    android:id="@+id/ivPartnerVerified"
+                    android:layout_width="15dp"
+                    android:layout_height="15dp"
+                    android:layout_marginStart="5dp"
+                    android:src="@drawable/ic_verified_shield"
+                    app:tint="@color/ds_verified"
+                    android:contentDescription="@string/chat_toolbar_verified_desc"
+                    android:visibility="gone"/>
+            </LinearLayout>
 
             <TextView
                 android:id="@+id/tvOnlineStatus"
@@ -101,10 +119,10 @@
         <!-- Voice call -->
         <ImageView
             android:id="@+id/btnVoiceCall"
-            android:layout_width="44dp"
-            android:layout_height="44dp"
+            android:layout_width="48dp"
+            android:layout_height="48dp"
             android:src="@drawable/ic_call_phone"
-            android:padding="10dp"
+            android:padding="12dp"
             app:tint="@color/text_secondary"
             android:clickable="true"
             android:focusable="true"
@@ -114,10 +132,10 @@
         <!-- Video call -->
         <ImageView
             android:id="@+id/btnVideoCall"
-            android:layout_width="44dp"
-            android:layout_height="44dp"
+            android:layout_width="48dp"
+            android:layout_height="48dp"
             android:src="@drawable/ic_call_video"
-            android:padding="10dp"
+            android:padding="12dp"
             app:tint="@color/text_secondary"
             android:clickable="true"
             android:focusable="true"
@@ -127,10 +145,10 @@
         <!-- Overflow -->
         <ImageView
             android:id="@+id/btnOverflow"
-            android:layout_width="44dp"
-            android:layout_height="44dp"
+            android:layout_width="48dp"
+            android:layout_height="48dp"
             android:src="@drawable/ic_more_vert"
-            android:padding="10dp"
+            android:padding="12dp"
             app:tint="@color/text_secondary"
             android:clickable="true"
             android:focusable="true"
@@ -233,6 +251,7 @@
             android:importantForAccessibility="no"/>
 
         <TextView
+            android:id="@+id/tvSafetyBannerText"
             android:layout_width="0dp"
             android:layout_height="wrap_content"
             android:layout_weight="1"
@@ -257,10 +276,10 @@
 
         <ImageView
             android:id="@+id/btnDismissSafetyNumber"
-            android:layout_width="36dp"
-            android:layout_height="36dp"
+            android:layout_width="48dp"
+            android:layout_height="48dp"
             android:src="@drawable/ic_close"
-            android:padding="9dp"
+            android:padding="12dp"
             app:tint="@color/ds_warning_banner_dismiss"
             android:clickable="true"
             android:focusable="true"
