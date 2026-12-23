@@ -3925,7 +3925,7 @@ public class ChatMediaActivity extends BaseActivity {
 
         // Signal-grade E2EE: seal the AES-256 mediaKey and caption inside a Signal ciphertext
         // so Firestore never sees the media decryption key or caption plaintext.
-        ExecutorService sealExec = cryptoExecutor.isShutdown()
+        java.util.concurrent.Executor sealExec = cryptoExecutor.isShutdown()
                 ? com.duoshield.app.util.SharedExecutors.io(appCtx) : cryptoExecutor;
         sealExec.execute(() -> {
             final SignalCipherHelper.EncryptResult sealed;
@@ -3969,7 +3969,7 @@ public class ChatMediaActivity extends BaseActivity {
             OutboxMessage queued = new OutboxMessage(msgId, conversationId, partnerUid, myUid,
                     sealed.ciphertextB64, sealed.sigType, mediaType, null, null, exp, now);
             queued.setMediaMetadata(storagePath, null, sealedThumb, null, chunked);
-            ExecutorService outboxExec = dbExecutor.isShutdown()
+            java.util.concurrent.Executor outboxExec = dbExecutor.isShutdown()
                     ? com.duoshield.app.util.SharedExecutors.io(appCtx) : dbExecutor;
             outboxExec.execute(() -> {
                 AppDatabase.getInstance(appCtx).outboxDao().insert(queued);
@@ -3993,7 +3993,7 @@ public class ChatMediaActivity extends BaseActivity {
             db.collection("chats").document(conversationId)
               .collection("messages").document(msgId).set(doc)
           .addOnSuccessListener(v -> {
-              ExecutorService delExec = dbExecutor.isShutdown()
+              java.util.concurrent.Executor delExec = dbExecutor.isShutdown()
                       ? com.duoshield.app.util.SharedExecutors.io(appCtx) : dbExecutor;
               delExec.execute(() -> {
                   AppDatabase dbLocal = AppDatabase.getInstance(appCtx);
