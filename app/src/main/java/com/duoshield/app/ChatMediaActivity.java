@@ -1237,13 +1237,13 @@ public class ChatMediaActivity extends BaseActivity {
             doc.put("status", "sent");
             doc.put("amplitudes", sampledAmps);
             doc.put("durationMs", durationMs);
-            doc.put("expiresAt", m.getExpiresAt());
+            doc.put("expiresAt", voiceMessage.getExpiresAt());
             doc.put("timestamp", FieldValue.serverTimestamp());
 
             // The encrypted voice object is already uploaded. Persist its Signal-sealed envelope
             // so a transient document-write failure can retry without re-recording or re-uploading.
             OutboxMessage queued = new OutboxMessage(msgId, conversationId, partnerUid, myUid,
-                    sealed.ciphertextB64, sealed.sigType, "voice", null, null, m.getExpiresAt(), now);
+                    sealed.ciphertextB64, sealed.sigType, "voice", null, null, voiceMessage.getExpiresAt(), now);
             queued.setMediaMetadata(storagePath, null, null, null, false);
             queued.setVoiceMetadata(new org.json.JSONArray(sampledAmps).toString(), durationMs);
             dbExecutor.execute(() -> {
