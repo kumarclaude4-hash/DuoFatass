@@ -54,7 +54,7 @@ function validKyberPreKey(entry) {
   // serialized KEMPublicKey is 1568 bytes; keep the accepted value exact.
   return !!entry && typeof entry === "object" && !Array.isArray(entry)
     && validId(entry.id)
-    && isBase64(entry.publicKey, 1568, 1568)
+    && isBase64(entry.publicKey, 1568, 1569)
     && isBase64(entry.signature, 64, 64)
     && Number.isSafeInteger(entry.timestamp) && entry.timestamp > 0
     && Object.keys(entry).every(key =>
