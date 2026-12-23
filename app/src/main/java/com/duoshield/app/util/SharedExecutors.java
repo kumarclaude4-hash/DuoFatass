@@ -47,7 +47,7 @@ public final class SharedExecutors {
         }
     }
 
-    private static Executor io(Context context) {
+    public static Executor io(Context context) {
         Executor local = io;
         if (local != null) return local;
         synchronized (LOCK) {
