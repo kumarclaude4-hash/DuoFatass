@@ -421,7 +421,6 @@ public class ConversationListActivity extends BaseActivity {
                     conv.partnerName = (pName != null && !pName.toString().isEmpty())
                             ? pName.toString() : "Partner";
 
-                    // ConversationMetaUpdater writes the plaintext preview (≤80 chars) here.
                     Object last = doc.get("lastMessage");
                     conv.lastMessage = (last != null) ? last.toString() : "";
 
@@ -474,7 +473,10 @@ public class ConversationListActivity extends BaseActivity {
                     FirebaseCostGuard.getInstance(ConversationListActivity.this)
                             .recordReads(changedCount);
                 }
-                if (hasChanges) mergeAndFilter();
+                if (hasChanges) {
+                    mergeAndFilter();
+                    refreshLocalPreviewsAsync();
+                }
             });
     }
 
@@ -493,6 +495,71 @@ public class ConversationListActivity extends BaseActivity {
      * appeared below an older one. Falling back to the pending server value and then to the
      * chat's own creation time gives each row a distinct, monotonic key.
      */
+    /**
+     * Replaces opaque Firestore "Encrypted message" placeholders with the latest
+     * decrypted preview from the local encrypted SQLCipher database so real
+     * previews stay strictly on-device.
+     */
+    private void refreshLocalPreviewsAsync() {
+        final java.util.List<String> ids = new java.util.ArrayList<>();
+        for (Conversation c : directConversations) {
+            if (c != null && c.id != null) ids.add(c.id);
+        }
+        if (ids.isEmpty()) return;
+        com.duoshield.app.util.SharedExecutors.executeSerial(this, () -> {
+            java.util.Map<String, String> previews = new java.util.HashMap<>();
+            try {
+                com.duoshield.app.db.MessageDao dao =
+                        com.duoshield.app.db.AppDatabase.getInstance(getApplicationContext()).messageDao();
+                for (String cid : ids) {
+                    java.util.List<com.duoshield.app.models.Message> latest = dao.getLatestMessages(cid, 1);
+                    if (latest == null || latest.isEmpty()) continue;
+                    com.duoshield.app.models.Message m = latest.get(0);
+                    if (m == null || m.isDeleted()) continue;
+                    String preview = formatLocalPreview(m);
+                    if (preview != null && !preview.isEmpty()) {
+                        previews.put(cid, preview);
+                    }
+                }
+            } catch (Exception ignored) {
+                return;
+            }
+            if (previews.isEmpty()) return;
+            runOnUiThread(() -> {
+                if (isFinishing() || isDestroyed()) return;
+                boolean updated = false;
+                for (Conversation c : directConversations) {
+                    String p = previews.get(c.id);
+                    if (p != null && !p.equals(c.lastMessage)) {
+                        c.lastMessage = p;
+                        updated = true;
+                    }
+                }
+                if (updated) mergeAndFilter();
+            });
+        });
+    }
+
+    private static String formatLocalPreview(com.duoshield.app.models.Message m) {
+        String type = m.getMediaType();
+        if ("file".equals(type) || "document".equals(type)) {
+            String cap = m.getCaption();
+            if (cap != null && !cap.isEmpty()) {
+                String name = cap.split("\\|", 3)[0];
+                if (!name.isEmpty()) return "\uD83D\uDCC4 " + name;
+            }
+            return "\uD83D\uDCC4 Document";
+        }
+        if ("image".equals(type)) return "\uD83D\uDDBC Photo";
+        if ("video".equals(type)) return "\uD83C\uDFAC Video";
+        if ("voice".equals(type)) return "\uD83C\uDF99 Voice note";
+        if ("album".equals(type)) return "\uD83D\uDDBC Album";
+        if ("contact_card".equals(type)) return "\uD83D\uDCC7 Contact";
+        String txt = m.getText();
+        if (txt == null || txt.isEmpty() || m.isEncrypted()) return "";
+        return txt.length() > 80 ? txt.substring(0, 80) + "\u2026" : txt;
+    }
+
     private static long resolveSortTs(com.google.firebase.firestore.DocumentSnapshot doc,
                                       long lastMessageTs) {
         if (lastMessageTs > 0) return lastMessageTs;

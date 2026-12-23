@@ -89,7 +89,7 @@ function b2Url(env, key) {
 // ─── Object key format allow-list ─────────────────────────────────────────────
 // DuoShield paths: media/<chatId|groupId>/<uuid>.<ext> | voice/<chatId|groupId>/<uuid>.<ext>
 // Must stay byte-identical to MEDIA_KEY_FORMAT in server/index.js.
-const KEY_FORMAT = /^(media|voice)\/[a-zA-Z0-9-]{16,80}\/[a-zA-Z0-9._-]{1,100}\.(jpg|mp4|m4a|3gp)$/;
+const KEY_FORMAT = /^(media|voice)\/[a-zA-Z0-9-]{16,80}\/[a-zA-Z0-9._-]{1,100}\.(jpg|mp4|m4a|3gp|bin)$/;
 
 // Profile photos: avatars/<ownerUid>_<millis>.jpg (SettingsActivity). This is a
 // TWO-segment key, so it never matched KEY_FORMAT and every avatar PUT/GET was
@@ -125,6 +125,7 @@ const CONTENT_TYPE_BY_EXT = {
   mp4: 'video/mp4',
   m4a: 'audio/mp4',
   '3gp': 'video/3gpp',
+  bin: 'application/octet-stream',
 };
 
 function contentTypeForKey(key) {
@@ -502,7 +503,7 @@ async function reserveDailyMediaMutation(env, cors, operation, holder) {
     : safeInt(env.MAX_DAILY_MEDIA_DELETES || String(defaultLimit), defaultLimit);
   const limit = configuredLimit >= 1 && configuredLimit <= 10_000 ? configuredLimit : defaultLimit;
   const configuredHolderLimit = operation === 'upload'
-    ? safeInt(env.MAX_DAILY_MEDIA_UPLOADS_PER_HOLDER || '20', 20)
+    ? safeInt(env.MAX_DAILY_MEDIA_UPLOADS_PER_HOLDER || '100', 100)
     : safeInt(env.MAX_DAILY_MEDIA_DELETES_PER_HOLDER || '60', 60);
   const holderLimit = configuredHolderLimit >= 1 && configuredHolderLimit <= limit
     ? configuredHolderLimit : Math.min(20, limit);

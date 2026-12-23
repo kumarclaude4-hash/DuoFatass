@@ -136,6 +136,18 @@ public final class MessageOutboxWorker extends Worker {
                     // local optimistic row immediately so a successful retry is not left visibly
                     // failed until the chat is opened again.
                     database.messageDao().updateStatus(item.id, "sent");
+                    if (FirebaseCostGuard.getInstance(getApplicationContext()).reserveWrite(1)) {
+                        try {
+                            Tasks.await(firestore.collection("chats").document(item.conversationId)
+                                    .update("lastActivity", FieldValue.serverTimestamp(),
+                                            "lastMessage", "Encrypted message",
+                                            "lastMessageTs", FieldValue.serverTimestamp(),
+                                            "lastSenderId", item.senderUid),
+                                    10, TimeUnit.SECONDS);
+                        } catch (Exception ignored) {
+                            // Non-critical metadata nudge; message itself already committed.
+                        }
+                    }
                 } catch (Exception error) {
                     retry = true;
                     int attempts = item.attemptCount + 1;

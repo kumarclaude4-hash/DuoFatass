@@ -2474,6 +2474,11 @@ public final class B2StorageHelper {
                             "Storage tier ignored the Range header for " + objectKey);
                 }
                 String err = errBody != null ? errBody.string() : "";
+                if (code == 401) {
+                    // Evict stale cached capability token so withRetry mints a fresh one.
+                    CAP_TOKEN_CACHE.remove("read:" + objectKey);
+                    throw new IOException("Worker range GET expired token [401]: " + err);
+                }
                 if (code == 404) throw new NonRetryableException(404, "File not found: " + objectKey);
                 if (code >= 400 && code < 500)
                     throw new NonRetryableException(code,

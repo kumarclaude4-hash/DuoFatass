@@ -130,6 +130,41 @@
                 android:textSize="12sp"/>
         </LinearLayout>
 
+        <!-- Document -->
+        <LinearLayout
+            android:id="@+id/mediaPickerDocument"
+            android:layout_width="0dp"
+            android:layout_height="wrap_content"
+            android:layout_weight="1"
+            android:orientation="vertical"
+            android:gravity="center"
+            android:padding="8dp"
+            android:clickable="true"
+            android:focusable="true"
+            android:background="?attr/selectableItemBackgroundBorderless">
+
+            <FrameLayout
+                android:layout_width="52dp"
+                android:layout_height="52dp"
+                android:background="@drawable/bg_icon_circle_blue">
+                <ImageView
+                    android:layout_width="26dp"
+                    android:layout_height="26dp"
+                    android:layout_gravity="center"
+                    android:src="@drawable/ic_document"
+                    app:tint="#FFFFFF"
+                    android:scaleType="centerInside"/>
+            </FrameLayout>
+
+            <TextView
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="8dp"
+                android:text="Document"
+                android:textColor="@color/ds_text_secondary"
+                android:textSize="12sp"/>
+        </LinearLayout>
+
         <!-- Contact -->
         <LinearLayout
             android:id="@+id/mediaPickerContact"

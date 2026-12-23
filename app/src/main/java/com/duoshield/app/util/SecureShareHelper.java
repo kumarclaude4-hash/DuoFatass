@@ -92,4 +92,84 @@ public class SecureShareHelper {
             }
         }).start();
     }
+
+    /**
+     * Downloads, decrypts, and opens an E2EE document via {@link FileProvider}
+     * inside {@code cache/shared/media/}. Falls back to a share chooser if no
+     * viewer app is installed for the document's MIME type.
+     */
+    public static void openDocument(Context ctx, String b2Path, String mediaKey,
+                                    String displayName, String mimeType,
+                                    Runnable onDone) {
+        final Context appCtx = ctx.getApplicationContext();
+        final String safeName = sanitizeDocumentName(displayName);
+        final File out = new File(SharedCacheDir.media(appCtx),
+                "doc_" + System.currentTimeMillis() + "_" + safeName);
+
+        B2StorageHelper.loadMediaToFile(appCtx, b2Path, mediaKey, out, false,
+                new B2StorageHelper.FileCallback() {
+                    @Override
+                    public void onReady(File ready) {
+                        if (onDone != null) onDone.run();
+                        try {
+                            Uri uri = FileProvider.getUriForFile(appCtx,
+                                    appCtx.getPackageName() + ".provider", ready);
+                            String resolvedMime = resolveDocumentMime(safeName, mimeType);
+                            Intent view = new Intent(Intent.ACTION_VIEW);
+                            view.setDataAndType(uri, resolvedMime);
+                            view.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION
+                                    | Intent.FLAG_ACTIVITY_NEW_TASK);
+                            try {
+                                appCtx.startActivity(view);
+                            } catch (android.content.ActivityNotFoundException noViewer) {
+                                Intent share = new Intent(Intent.ACTION_SEND);
+                                share.setType(resolvedMime);
+                                share.putExtra(Intent.EXTRA_STREAM, uri);
+                                share.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION
+                                        | Intent.FLAG_ACTIVITY_NEW_TASK);
+                                appCtx.startActivity(Intent.createChooser(share, "Open or share document")
+                                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+                            }
+                        } catch (Exception e) {
+                            android.util.Log.e("SecureShareHelper",
+                                    "Failed to open document (" + com.duoshield.app.util.LogRedact.error(e) + ")");
+                            android.widget.Toast.makeText(appCtx,
+                                    "Could not open document.", android.widget.Toast.LENGTH_SHORT).show();
+                        }
+                    }
+
+                    @Override
+                    public void onError(Exception e) {
+                        if (onDone != null) onDone.run();
+                        android.util.Log.e("SecureShareHelper",
+                                "Document download failed (" + com.duoshield.app.util.LogRedact.error(e) + ")");
+                        android.widget.Toast.makeText(appCtx,
+                                "Failed to download document.", android.widget.Toast.LENGTH_SHORT).show();
+                    }
+                });
+    }
+
+    private static String sanitizeDocumentName(String raw) {
+        if (raw == null || raw.trim().isEmpty()) return "document.bin";
+        String clean = raw.trim().replaceAll("[^a-zA-Z0-9._-]", "_");
+        while (clean.startsWith(".")) clean = clean.substring(1);
+        if (clean.isEmpty()) return "document.bin";
+        if (clean.length() > 80) clean = clean.substring(clean.length() - 80);
+        return clean;
+    }
+
+    private static String resolveDocumentMime(String fileName, String declaredMime) {
+        if (declaredMime != null && !declaredMime.isEmpty()
+                && !"application/octet-stream".equals(declaredMime)
+                && !"*/*".equals(declaredMime)) {
+            return declaredMime;
+        }
+        int dot = fileName.lastIndexOf('.');
+        if (dot > 0 && dot < fileName.length() - 1) {
+            String ext = fileName.substring(dot + 1).toLowerCase(java.util.Locale.US);
+            String mapped = android.webkit.MimeTypeMap.getSingleton().getMimeTypeFromExtension(ext);
+            if (mapped != null && !mapped.isEmpty()) return mapped;
+        }
+        return "application/octet-stream";
+    }
 }

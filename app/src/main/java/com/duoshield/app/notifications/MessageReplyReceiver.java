@@ -64,10 +64,18 @@ public class MessageReplyReceiver extends BroadcastReceiver {
             return;
         }
 
-        MessageBuilder.sendTextMessage(context, convId, myUid, partnerUid,
-            replyText.toString().trim(), null, null);
+        final PendingResult pending = goAsync();
+        final Context appCtx = context.getApplicationContext();
+        final String trimmed = replyText.toString().trim();
+        final String targetPartner = partnerUid;
+        MessageBuilder.sendTextMessage(appCtx, convId, myUid, targetPartner,
+            trimmed, null, null);
 
-        NotificationManagerCompat.from(context).cancel(MarkReadReceiver.NOTIF_ID);
+        NotificationManagerCompat.from(appCtx).cancel(MarkReadReceiver.NOTIF_ID);
+        // Keep the receiver alive briefly so the serial crypto + outbox/Firestore
+        // write finishes before Android can reclaim the background process.
+        new android.os.Handler(android.os.Looper.getMainLooper())
+            .postDelayed(pending::finish, 4000L);
     }
 
     /**
