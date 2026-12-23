@@ -1,56 +1,23 @@
 # Security Policy
 
-## Supported versions
+## Trust Boundaries
 
-| Version | Supported |
-|---------|-----------|
-| 1.3.x   | ✅ Active |
-| < 1.3   | ❌ End of life |
+DuoShield is designed so that compromising the backend servers, object storage, or Firestore database does not expose user communications:
 
-## Reporting a vulnerability
+| Component | Can See | Cannot See |
+| :--- | :--- | :--- |
+| **Android Client** | Decrypted messages, media, documents, and contacts (protected at rest by SQLCipher + PIN gate) | — |
+| **Firestore** | Conversation membership, message timestamps, opaque ciphertext, static `"Encrypted message"` preview | Message text, reply previews, media keys, captions, document filenames/MIME types |
+| **Cloudflare Worker / R2 / B2** | Opaque encrypted blobs (`.jpg`, `.mp4`, `.m4a`, `.3gp`, `.bin`) and per-object capability tokens | Decrypted photos, videos, voice notes, documents, or filenames |
+| **Render Server (`server/`)** | User auth challenges, FCM push tokens, scoped token minting requests | Message plaintext, Signal session keys, media decryption keys |
 
-**Do not open a public GitHub issue for security vulnerabilities.**
+## Automated Security Controls
 
-To report a vulnerability, e-mail **kumarclaude4@gmail.com** with:
+- **Zero-Leak Release Logging:** `scripts/AndroidReleaseLogPrivacyPolicy.java` inspects every `Log.w`, `Log.e`, and `Log.wtf` call across the Android source tree in CI, failing the build on raw exception messages, stack traces, or tainted variables (errors must pass through `LogRedact.error(e)`).
+- **Supply-Chain Integrity:** Vendored `libsignal-client` JAR SHA-256 pinning, Gradle wrapper checksum validation, and Gradle dependency verification metadata.
+- **Secret Scanning:** Gitleaks runs in `.github/workflows/security-scan.yml`.
+- **Duress & Wipe:** Entering the configured duress PIN triggers local SQLCipher database wipe, `MediaStore` exported-file cleanup (`MediaStoreWipeHelper`), and backend account lock (`AccountLockWorker`).
 
-1. A clear description of the issue
-2. Steps to reproduce (or a proof-of-concept)
-3. The impact and affected versions
-4. Any suggested mitigations
+## Reporting a Vulnerability
 
-You will receive an acknowledgement within **48 hours** and a full response within **7 days**.
-
-If the issue is confirmed, a patch will be released as soon as possible. Credit will be given in the release notes unless you prefer to remain anonymous.
-
----
-
-## Security design
-
-### Encryption
-
-- All messages are encrypted end-to-end using the **Signal Protocol** (Double Ratchet + X3DH).
-- Media files (images, video, voice notes) are encrypted with **AES-256-GCM** before upload to Backblaze B2. The server stores only ciphertext and never holds plaintext keys.
-- The local Room database is encrypted with **SQLCipher**. The database key is derived per-UID via HKDF-SHA256 and stored in `EncryptedSharedPreferences`.
-- Backup files are encrypted with **AES-256-GCM**; the key is derived from the user's seed phrase via PBKDF2-SHA256 (310,000 iterations).
-
-### Authentication
-
-- Users authenticate with Firebase Auth using a **custom token** minted server-side. The UID is deterministically derived from a seed phrase using HKDF-SHA256, so account identity is fully controlled by the seed phrase — not by Firebase.
-- A **duress PIN** triggers silent wipe of all local data, Signal keys, and Firestore content without any indication to an observer.
-
-### Transport
-
-- All Firestore and Firebase Auth traffic uses TLS enforced by the Firebase SDK.
-- B2 upload/download requests are signed with **AWS Signature Version 4** over HTTPS.
-- The FCM push server is a stateless relay: it never reads, stores, or logs message content.
-
-### Firestore security rules
-
-- All reads and writes are gated on `request.auth.uid == userId`.
-- Users can only read messages in conversations they participate in (`participants` array membership check).
-- Firestore rules are tested with the Firebase emulator suite on every change (see `.github/workflows/firestore.yml`).
-
-### Known limitations / deferred hardening
-
-- Android activities apply `FLAG_SECURE` by default to block screenshots, screen recording, and recents thumbnails. The Security & Privacy setting is an explicit opt-in that persists the user's choice; a fresh install defaults to protection. Verify behavior on supported devices before release.
-- Cloud Functions are not used for key operations; all sensitive logic is on-device.
+Please **do not** open a public GitHub issue for security vulnerabilities. Report suspected security issues privately to the repository maintainers with reproduction steps and affected component(s) so a fix can be prepared and verified before public disclosure.
