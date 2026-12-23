@@ -191,6 +191,18 @@ jobs:
           key: ${{ runner.os }}-gradle-${{ hashFiles('**/*.gradle*', '**/gradle-wrapper.properties') }}
           restore-keys: ${{ runner.os }}-gradle-
 
+      # Robolectric downloads its android-all-instrumented runtime JARs into
+      # ~/.m2/repository (outside ~/.gradle/caches). Cache them separately so
+      # warm CI runs never hit Maven Central at test runtime; key on
+      # app/build.gradle + unit test sources so adding a new @Config(sdk = ...)
+      # automatically refreshes the cache entry.
+      - name: Cache Robolectric SDK jars
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: ~/.m2/repository/org/robolectric
+          key: ${{ runner.os }}-robolectric-${{ hashFiles('app/build.gradle', 'app/src/test/**/*.java') }}
+          restore-keys: ${{ runner.os }}-robolectric-
+
       - run: chmod +x gradlew
 
       - name: Write google-services.json

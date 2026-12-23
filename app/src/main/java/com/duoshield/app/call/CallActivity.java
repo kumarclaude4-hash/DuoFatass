@@ -325,6 +325,18 @@ public class CallActivity extends AppCompatActivity implements CallSession.UiHoo
         // whichever path applies runs once and the other is a harmless no-op.
         listenForInCallMessages();
 
+        // Check camera permission BEFORE starting the foreground service so Android 14
+        // never receives FOREGROUND_SERVICE_TYPE_CAMERA when CAMERA is not granted.
+        if (isVideo && ContextCompat.checkSelfPermission(this,
+                Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED) {
+            Log.w(TAG, "Camera permission not granted at start — falling back to audio-only");
+            isVideo = false;
+            session.setVideo(false);
+            if (btnCameraLayout != null) btnCameraLayout.setVisibility(View.GONE);
+            Toast.makeText(this, "Camera unavailable — starting voice-only call",
+                    Toast.LENGTH_LONG).show();
+        }
+
         // Start the foreground service — this keeps the process alive when the user
         // presses Home, preventing the OS from killing the WebRTC PeerConnection.
         startForegroundCallService();
@@ -477,6 +489,7 @@ public class CallActivity extends AppCompatActivity implements CallSession.UiHoo
         // Returning here means the in-call chat / permission dialog was dismissed.
         chatScreenOpen = false;
         suppressAutoPip = false;
+        updateSpeakerButtonIcon();
         updatePipParams();
         // Coming back to the call from Home/Recents (the middle button) or another screen:
         // re-show the self-view PiP so it behaves like Google Meet. The SurfaceViewRenderer

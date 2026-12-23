@@ -4,6 +4,7 @@ import android.content.Context;
 import android.util.Log;
 
 import com.google.firebase.Timestamp;
+import com.google.firebase.firestore.DocumentChange;
 import com.google.firebase.firestore.DocumentSnapshot;
 import com.google.firebase.firestore.FirebaseFirestore;
 import com.google.firebase.firestore.ListenerRegistration;
@@ -97,6 +98,12 @@ public class IncomingCallWatcher {
             }
             if (snap == null) return;
 
+            for (DocumentChange change : snap.getDocumentChanges()) {
+                if (change.getType() == DocumentChange.Type.REMOVED) {
+                    com.duoshield.app.notifications.NotificationStyler.cancelIncomingCall(
+                            context, change.getDocument().getId());
+                }
+            }
             for (DocumentSnapshot doc : snap.getDocuments()) {
                 handleCallDoc(doc);
             }
@@ -123,7 +130,14 @@ public class IncomingCallWatcher {
 
         // Client-side status filter (replaces the removed Firestore whereEqualTo("status")).
         String status = doc.getString("status");
-        if (!"ringing".equals(status)) return;
+        if (!"ringing".equals(status)) {
+            if ("ended".equals(status) || "cancelled".equals(status)
+                    || "canceled".equals(status) || "timeout".equals(status)
+                    || "declined".equals(status) || "busy".equals(status)) {
+                com.duoshield.app.notifications.NotificationStyler.cancelIncomingCall(context, callId);
+            }
+            return;
+        }
 
         // Dedup — FCM path may have already shown this call.
         if (isShown(callId)) return;

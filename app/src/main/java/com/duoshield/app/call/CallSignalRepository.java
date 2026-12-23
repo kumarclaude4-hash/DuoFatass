@@ -11,7 +11,12 @@ import com.google.firebase.firestore.FieldValue;
 import com.google.firebase.firestore.FirebaseFirestore;
 import com.google.firebase.firestore.ListenerRegistration;
 
+import com.google.android.gms.tasks.Task;
+import com.google.android.gms.tasks.Tasks;
+
+import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
 
 /**
@@ -101,6 +106,7 @@ public class CallSignalRepository {
     }
 
     public void writeStatus(String callId, String status, String endReason) {
+        if (callId == null || callId.isEmpty()) return;
         Map<String, Object> update = new HashMap<>();
         update.put("status", status);
         if (endReason != null) {
@@ -110,6 +116,28 @@ public class CallSignalRepository {
         if (!reserveWrite()) return;
         callRef(callId).update(update)
                 .addOnFailureListener(e -> Log.w(TAG, "writeStatus failed (non-fatal): " + com.duoshield.app.util.LogRedact.error(e)));
+    }
+
+    /**
+     * Writes the terminal call status first, then deletes subcollections and finally the
+     * parent call doc so the peer receives the exact reason and subcollection deletes
+     * satisfy Firestore rules that resolve the parent doc.
+     */
+    public void writeStatusAndDelete(String callId, String status, String endReason) {
+        if (callId == null || callId.isEmpty()) return;
+        Map<String, Object> update = new HashMap<>();
+        update.put("status", status);
+        if (endReason != null) {
+            update.put("endReason", endReason);
+            update.put("endedAt", FieldValue.serverTimestamp());
+        }
+        if (!reserveWrite()) {
+            deleteCallDoc(callId);
+            return;
+        }
+        callRef(callId).update(update)
+                .addOnFailureListener(e -> Log.w(TAG, "writeStatus failed (non-fatal): " + com.duoshield.app.util.LogRedact.error(e)))
+                .addOnCompleteListener(t -> deleteCallDoc(callId));
     }
 
     /** Marks an incoming call as rejected because the callee is already in another call. */
@@ -258,31 +286,44 @@ public class CallSignalRepository {
      * callerCandidates, calleeCandidates, chat.
      */
     public void deleteCallDoc(String callId) {
+        if (callId == null || callId.isEmpty()) return;
         String[] subcollections = {"callerCandidates", "calleeCandidates", "chat"};
+        List<Task<?>> subTasks = new ArrayList<>();
         for (String sub : subcollections) {
             if (!quota.reserveRead(1)) {
                 Log.w(TAG, "Call cleanup deferred: local Firestore read budget exhausted");
                 continue;
             }
-            db.collection(COLLECTION).document(callId).collection(sub).get()
-                    .addOnSuccessListener(snap -> {
+            Task<?> t = db.collection(COLLECTION).document(callId).collection(sub).get()
+                    .continueWithTask(getTask -> {
+                        if (!getTask.isSuccessful() || getTask.getResult() == null) {
+                            return Tasks.forResult(null);
+                        }
+                        com.google.firebase.firestore.QuerySnapshot snap = getTask.getResult();
                         if (snap.size() > 1) quota.recordReads(snap.size() - 1);
                         int deleteCount = snap.size();
                         if (deleteCount == 0 || !quota.reserveDelete(deleteCount)) {
                             if (deleteCount > 0) Log.w(TAG, "Call subcollection cleanup deferred by local delete budget");
-                            return;
+                            return Tasks.forResult(null);
                         }
+                        List<Task<Void>> deletes = new ArrayList<>(deleteCount);
                         for (com.google.firebase.firestore.DocumentSnapshot doc : snap.getDocuments()) {
-                            doc.getReference().delete();
+                            deletes.add(doc.getReference().delete());
                         }
+                        return Tasks.whenAllComplete(deletes);
                     });
+            subTasks.add(t);
         }
-        if (quota.reserveDelete(1)) {
-            callRef(callId).delete()
-                    .addOnFailureListener(e -> Log.w(TAG, "deleteCallDoc failed (non-fatal): " + com.duoshield.app.util.LogRedact.error(e)));
-        } else {
-            Log.w(TAG, "Call document cleanup deferred by local delete budget");
-        }
+        // Delete the parent call document only after subcollection deletes finish so
+        // Firestore security rules can still resolve calls/{callId} for every subcollection.
+        Tasks.whenAllComplete(subTasks).addOnCompleteListener(all -> {
+            if (quota.reserveDelete(1)) {
+                callRef(callId).delete()
+                        .addOnFailureListener(e -> Log.w(TAG, "deleteCallDoc failed (non-fatal): " + com.duoshield.app.util.LogRedact.error(e)));
+            } else {
+                Log.w(TAG, "Call document cleanup deferred by local delete budget");
+            }
+        });
     }
 
     public interface OnCompleteCallback {

@@ -204,6 +204,9 @@ public class CallManager {
     private ListenerRegistration remoteCandidateListener;
 
     private final List<IceCandidate> pendingCandidates = new ArrayList<>();
+    /** Local caller ICE candidates gathered before createCallDoc commits to Firestore. */
+    private final List<IceCandidate> pendingLocalCandidates = new ArrayList<>();
+    private boolean callDocCreated = false;
     private boolean remoteDescSet = false;
     /** Guards against double-processing an answer snapshot while the E2EE key resolves. */
     private boolean answerProcessing = false;
@@ -719,26 +722,15 @@ public class CallManager {
             @Override
             public void onIceCandidate(IceCandidate candidate) {
                 if (candidate == null || candidate.sdp == null || candidate.sdp.isEmpty()) return;
-                final String cid = callId;
-                final boolean caller = isCaller;
-                withSignalingKey(key -> {
-                    if (currentState == CallState.ENDED || currentState == CallState.FAILED) return;
-                    try {
-                        String encryptedCandidate = CallSignalingCrypto.encryptIceCandidate(
-                                key, cid, callerUid(), calleeUid(), caller,
-                                candidate.sdp, candidate.sdpMid, candidate.sdpMLineIndex);
-                        if (caller) {
-                            repo.addCallerCandidate(cid, encryptedCandidate,
-                                    candidate.sdpMid, candidate.sdpMLineIndex);
-                        } else {
-                            repo.addCalleeCandidate(cid, encryptedCandidate,
-                                    candidate.sdpMid, candidate.sdpMLineIndex);
+                if (isCaller) {
+                    synchronized (pendingLocalCandidates) {
+                        if (!callDocCreated) {
+                            pendingLocalCandidates.add(candidate);
+                            return;
                         }
-                    } catch (Exception ex) {
-                        Log.w(TAG, "Failed encrypting local ICE candidate ("
-                                + com.duoshield.app.util.LogRedact.error(ex) + ")");
                     }
-                }, () -> Log.w(TAG, "Dropped local ICE candidate — signaling key unavailable"));
+                }
+                sendLocalIceCandidate(candidate);
             }
 
             @Override
@@ -916,6 +908,10 @@ public class CallManager {
         this.isVideo = video;
         this.callId = UUID.randomUUID().toString();
         this.chatIdForCall = chatId;
+        synchronized (pendingLocalCandidates) {
+            callDocCreated = false;
+            pendingLocalCandidates.clear();
+        }
 
         setState(CallState.OUTGOING_RINGING);
         // Start connection watchdog — if ICE never reaches CONNECTED within 60 s, fail the call.
@@ -955,6 +951,7 @@ public class CallManager {
                                     video ? "video" : "voice", encryptedOffer, chatIdForCall,
                                     new CallSignalRepository.OnCompleteCallback() {
                                         @Override public void onSuccess() {
+                                            flushPendingLocalCandidates();
                                             listenForAnswer();
                                             listenForCalleeCandidates();
                                         }
@@ -1076,6 +1073,10 @@ public class CallManager {
         this.isCaller = false;
         this.isVideo = video;
         this.callId = callId;
+        synchronized (pendingLocalCandidates) {
+            callDocCreated = true;
+            pendingLocalCandidates.clear();
+        }
 
         setState(CallState.CONNECTING);
         // Start connection watchdog — if ICE never reaches CONNECTED within 60 s, fail the call.
@@ -1430,6 +1431,43 @@ public class CallManager {
         }, () -> Log.w(TAG, "Dropped remote ICE candidate — signaling key unavailable"));
     }
 
+    private void sendLocalIceCandidate(IceCandidate candidate) {
+        if (candidate == null || candidate.sdp == null || candidate.sdp.isEmpty()) return;
+        final String cid = callId;
+        final boolean caller = isCaller;
+        withSignalingKey(key -> {
+            if (currentState == CallState.ENDED || currentState == CallState.FAILED) return;
+            try {
+                String encryptedCandidate = CallSignalingCrypto.encryptIceCandidate(
+                        key, cid, callerUid(), calleeUid(), caller,
+                        candidate.sdp, candidate.sdpMid, candidate.sdpMLineIndex);
+                if (caller) {
+                    repo.addCallerCandidate(cid, encryptedCandidate,
+                            candidate.sdpMid, candidate.sdpMLineIndex);
+                } else {
+                    repo.addCalleeCandidate(cid, encryptedCandidate,
+                            candidate.sdpMid, candidate.sdpMLineIndex);
+                }
+            } catch (Exception ex) {
+                Log.w(TAG, "Failed encrypting local ICE candidate ("
+                        + com.duoshield.app.util.LogRedact.error(ex) + ")");
+            }
+        }, () -> Log.w(TAG, "Dropped local ICE candidate — signaling key unavailable"));
+    }
+
+    private void flushPendingLocalCandidates() {
+        List<IceCandidate> toSend;
+        synchronized (pendingLocalCandidates) {
+            callDocCreated = true;
+            if (pendingLocalCandidates.isEmpty()) return;
+            toSend = new ArrayList<>(pendingLocalCandidates);
+            pendingLocalCandidates.clear();
+        }
+        for (IceCandidate c : toSend) {
+            sendLocalIceCandidate(c);
+        }
+    }
+
     private void drainPendingCandidates() {
         if (peerConnection == null) return;
         List<IceCandidate> toAdd;
@@ -1584,24 +1622,21 @@ public class CallManager {
 
     public void hangup() {
         if (currentState == CallState.IDLE || currentState == CallState.ENDED) return;
-        repo.writeStatus(callId, "ended", "hangup");
-        repo.deleteCallDoc(callId);
+        repo.writeStatusAndDelete(callId, "ended", "hangup");
         setState(CallState.ENDED);
         cleanup(true);
     }
 
     public void declineCall(String callId) {
         this.callId = callId;
-        repo.writeStatus(callId, "declined", "declined");
-        repo.deleteCallDoc(callId);
+        repo.writeStatusAndDelete(callId, "declined", "declined");
         setState(CallState.ENDED);
         cleanup(true);
     }
 
     public void timeoutCall(String callId) {
         this.callId = callId;
-        repo.writeStatus(callId, "timeout", "timeout");
-        repo.deleteCallDoc(callId);
+        repo.writeStatusAndDelete(callId, "timeout", "timeout");
         setState(CallState.ENDED);
         cleanup(true);
     }
@@ -1642,6 +1677,10 @@ public class CallManager {
         lastRestartOfferSdp = null;
         synchronized (pendingCandidates) {
             pendingCandidates.clear();
+        }
+        synchronized (pendingLocalCandidates) {
+            callDocCreated = false;
+            pendingLocalCandidates.clear();
         }
         byte[] k = signalingKey;
         signalingKey = null;

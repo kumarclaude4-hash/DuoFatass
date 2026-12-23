@@ -215,7 +215,8 @@ public class IncomingCallActivity extends AppCompatActivity {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults);
         if (requestCode != REQUEST_CALL_PERMS) return;
 
-        boolean audioGranted = false;
+        boolean audioGranted = ContextCompat.checkSelfPermission(
+                this, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED;
         for (int i = 0; i < permissions.length; i++) {
             if (Manifest.permission.RECORD_AUDIO.equals(permissions[i])
                     && grantResults[i] == PackageManager.PERMISSION_GRANTED) {
@@ -352,6 +353,6 @@ public class IncomingCallActivity extends AppCompatActivity {
         stopWatchingCallerCancel();
         NotificationStyler.cancelIncomingCall(this, callId);
         timeoutHandler.removeCallbacksAndMessages(null);
-        historyExecutor.shutdownNow();
+        historyExecutor.shutdown();
     }
 }

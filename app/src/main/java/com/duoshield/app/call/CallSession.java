@@ -222,7 +222,7 @@ public final class CallSession {
                 if (u != null) u.onAudioRouteChanged();
             });
             routes.beginSession(video);
-            speakerPreferred = routes.currentKind() == AudioRouteController.Kind.SPEAKER;
+            speakerPreferred = video || routes.currentKind() == AudioRouteController.Kind.SPEAKER;
         } else {
             am.setMode(AudioManager.MODE_IN_COMMUNICATION);
         }
