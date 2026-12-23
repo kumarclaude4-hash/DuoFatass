@@ -3908,7 +3908,7 @@ public class ChatMediaActivity extends BaseActivity {
         long now = System.currentTimeMillis();
         long exp = getDisappearMs() > 0 ? now + getDisappearMs() : 0;
         
-        final Context appCtx = getApplicationContext();
+        final android.content.Context appCtx = getApplicationContext();
         // Optimistic UI for media (skip view mutations if the user navigated away mid-upload)
         Message m = new Message(msgId, conversationId, myUid, "", now, false, storagePath, mediaType);
         m.setExpiresAt(exp);
@@ -3925,8 +3925,8 @@ public class ChatMediaActivity extends BaseActivity {
 
         // Signal-grade E2EE: seal the AES-256 mediaKey and caption inside a Signal ciphertext
         // so Firestore never sees the media decryption key or caption plaintext.
-        ExecutorService sealExec = cryptoExecutor.isShutdown()
-                ? com.duoshield.app.util.SharedExecutors.io() : cryptoExecutor;
+        java.util.concurrent.Executor sealExec = cryptoExecutor.isShutdown()
+                ? com.duoshield.app.util.SharedExecutors.io(appCtx) : cryptoExecutor;
         sealExec.execute(() -> {
             final SignalCipherHelper.EncryptResult sealed;
             try {
@@ -3935,7 +3935,7 @@ public class ChatMediaActivity extends BaseActivity {
             } catch (Exception ex) {
                 Log.e(TAG, "Media Signal seal failed (" + com.duoshield.app.util.LogRedact.error(ex) + ")");
                 m.setStatus("failed");
-                com.duoshield.app.util.SharedExecutors.io().execute(() -> {
+                com.duoshield.app.util.SharedExecutors.io(appCtx).execute(() -> {
                     try { AppDatabase.getInstance(appCtx).messageDao().insert(m); } catch (Exception ignored) {}
                 });
                 runOnUiThread(() -> {
@@ -3969,8 +3969,8 @@ public class ChatMediaActivity extends BaseActivity {
             OutboxMessage queued = new OutboxMessage(msgId, conversationId, partnerUid, myUid,
                     sealed.ciphertextB64, sealed.sigType, mediaType, null, null, exp, now);
             queued.setMediaMetadata(storagePath, null, sealedThumb, null, chunked);
-            ExecutorService outboxExec = dbExecutor.isShutdown()
-                    ? com.duoshield.app.util.SharedExecutors.io() : dbExecutor;
+            java.util.concurrent.Executor outboxExec = dbExecutor.isShutdown()
+                    ? com.duoshield.app.util.SharedExecutors.io(appCtx) : dbExecutor;
             outboxExec.execute(() -> {
                 AppDatabase.getInstance(appCtx).outboxDao().insert(queued);
                 MessageOutboxWorker.enqueue(appCtx);
@@ -3978,7 +3978,7 @@ public class ChatMediaActivity extends BaseActivity {
 
             if (!FirebaseCostGuard.getInstance(appCtx).reserveWrite(1)) {
                 m.setStatus("failed");
-                com.duoshield.app.util.SharedExecutors.io().execute(() -> {
+                com.duoshield.app.util.SharedExecutors.io(appCtx).execute(() -> {
                     try { AppDatabase.getInstance(appCtx).messageDao().insert(m); } catch (Exception ignored) {}
                 });
                 runOnUiThread(() -> {
@@ -3993,8 +3993,8 @@ public class ChatMediaActivity extends BaseActivity {
             db.collection("chats").document(conversationId)
               .collection("messages").document(msgId).set(doc)
           .addOnSuccessListener(v -> {
-              ExecutorService delExec = dbExecutor.isShutdown()
-                      ? com.duoshield.app.util.SharedExecutors.io() : dbExecutor;
+              java.util.concurrent.Executor delExec = dbExecutor.isShutdown()
+                      ? com.duoshield.app.util.SharedExecutors.io(appCtx) : dbExecutor;
               delExec.execute(() -> {
                   AppDatabase dbLocal = AppDatabase.getInstance(appCtx);
                   dbLocal.outboxDao().delete(msgId);

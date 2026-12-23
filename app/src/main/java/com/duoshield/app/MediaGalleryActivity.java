@@ -613,7 +613,7 @@ public class MediaGalleryActivity extends BaseActivity {
                 cv.put(MediaStore.Images.Media.IS_PENDING, 0);
                 getContentResolver().update(uri, cv, null, null);
             }
-            MediaStoreWipeHelper.recordExport(this, uri);
+            MediaStoreWipeHelper.recordUri(this, uri);
             runOnUiThread(() -> {
                 if (!isDestroyed() && !isFinishing()) {
                     Toast.makeText(this, "Saved to gallery", Toast.LENGTH_SHORT).show();
@@ -653,7 +653,7 @@ public class MediaGalleryActivity extends BaseActivity {
                 cv.put(MediaStore.Video.Media.IS_PENDING, 0);
                 getContentResolver().update(uri, cv, null, null);
             }
-            MediaStoreWipeHelper.recordExport(this, uri);
+            MediaStoreWipeHelper.recordUri(this, uri);
             runOnUiThread(() -> {
                 if (!isDestroyed() && !isFinishing()) {
                     Toast.makeText(this, "Saved to gallery", Toast.LENGTH_SHORT).show();
@@ -821,7 +821,7 @@ public class MediaGalleryActivity extends BaseActivity {
         videoLoadGeneration.incrementAndGet();
         if (activePlayerView != null) {
             activePlayerView.setPlayer(null);
-            activePlayerView.setControllerVisibilityListener(null);
+            activePlayerView.setControllerVisibilityListener((PlayerView.ControllerVisibilityListener) null);
             activePlayerView = null;
         }
         if (activePlayer != null) {
