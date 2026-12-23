@@ -28,6 +28,8 @@ import com.duoshield.app.R;
 import com.duoshield.app.db.AppDatabase;
 import com.duoshield.app.db.CallRecord;
 import com.duoshield.app.notifications.NotificationStyler;
+import com.google.firebase.firestore.FirebaseFirestore;
+import com.google.firebase.firestore.ListenerRegistration;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -61,6 +63,7 @@ public class IncomingCallActivity extends AppCompatActivity {
     private Vibrator vibrator;
     private final Handler timeoutHandler = new Handler(Looper.getMainLooper());
     private final ExecutorService historyExecutor = Executors.newSingleThreadExecutor();
+    private ListenerRegistration callStateListener;
     private boolean handled = false;
 
     @Override
@@ -71,8 +74,6 @@ public class IncomingCallActivity extends AppCompatActivity {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
             setShowWhenLocked(true);
             setTurnScreenOn(true);
-            KeyguardManager km = getSystemService(KeyguardManager.class);
-            if (km != null) km.requestDismissKeyguard(this, null);
         } else {
             getWindow().addFlags(
                     android.view.WindowManager.LayoutParams.FLAG_SHOW_WHEN_LOCKED |
@@ -87,7 +88,15 @@ public class IncomingCallActivity extends AppCompatActivity {
         callerName = getIntent().getStringExtra(EXTRA_CALLER_NAME);
         isVideo    = getIntent().getBooleanExtra(EXTRA_IS_VIDEO, false);
 
-        if (callerName == null) callerName = "Unknown";
+        if (callerName == null || callerName.trim().isEmpty()) {
+            callerName = "Unknown";
+        } else {
+            callerName = callerName.trim();
+        }
+
+        // Clear the ringing notification once this screen handles the call so it
+        // cannot stay stuck over the active call or double-ring in parallel.
+        NotificationStyler.cancelIncomingCall(this, callId);
 
         // FIX #5: Notification "Decline" action sends auto_decline=true.
         // Handle it before building the UI — read callId above first so declineCall() can use it.
@@ -106,12 +115,35 @@ public class IncomingCallActivity extends AppCompatActivity {
 
         ImageView btnAccept  = findViewById(R.id.btnAcceptCall);
         ImageView btnDecline = findViewById(R.id.btnDeclineCall);
+        if (isVideo) {
+            btnAccept.setImageResource(R.drawable.ic_videocam);
+            btnAccept.setContentDescription("Accept video call");
+        }
 
         btnAccept.setOnClickListener(v -> acceptCall());
         btnDecline.setOnClickListener(v -> declineCall());
 
+        if (getIntent().getBooleanExtra("auto_answer", false)) {
+            acceptCall();
+            return;
+        }
+
         startRinging();
         startTimeout();
+        watchCallerCancel();
+    }
+
+    @Override
+    protected void onNewIntent(Intent intent) {
+        super.onNewIntent(intent);
+        if (intent == null) return;
+        setIntent(intent);
+        NotificationStyler.cancelIncomingCall(this, callId);
+        if (intent.getBooleanExtra("auto_decline", false)) {
+            declineCall();
+        } else if (intent.getBooleanExtra("auto_answer", false)) {
+            acceptCall();
+        }
     }
 
     private void startRinging() {
@@ -209,7 +241,14 @@ public class IncomingCallActivity extends AppCompatActivity {
     private void doAcceptCall() {
         handled = true;
         stopRinging();
+        stopWatchingCallerCancel();
+        NotificationStyler.cancelIncomingCall(this, callId);
         timeoutHandler.removeCallbacksAndMessages(null);
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
+            KeyguardManager km = getSystemService(KeyguardManager.class);
+            if (km != null) km.requestDismissKeyguard(this, null);
+        }
 
         Intent intent = new Intent(this, CallActivity.class);
         // CallActivity lives in its own task (see AndroidManifest taskAffinity).
@@ -230,6 +269,8 @@ public class IncomingCallActivity extends AppCompatActivity {
         if (handled) return;
         handled = true;
         stopRinging();
+        stopWatchingCallerCancel();
+        NotificationStyler.cancelIncomingCall(this, callId);
         timeoutHandler.removeCallbacksAndMessages(null);
 
         if (callId != null) {
@@ -243,6 +284,8 @@ public class IncomingCallActivity extends AppCompatActivity {
     private void onTimeout() {
         handled = true;
         stopRinging();
+        stopWatchingCallerCancel();
+        NotificationStyler.cancelIncomingCall(this, callId);
 
         if (callId != null) {
             CallManager tmp = new CallManager(this);
@@ -269,10 +312,45 @@ public class IncomingCallActivity extends AppCompatActivity {
                 AppDatabase.getInstance(getApplicationContext()).callHistoryDao().insert(record));
     }
 
+    private void watchCallerCancel() {
+        if (callId == null || callId.isEmpty()) return;
+        stopWatchingCallerCancel();
+        callStateListener = FirebaseFirestore.getInstance()
+                .collection("calls")
+                .document(callId)
+                .addSnapshotListener((snap, err) -> {
+                    if (handled || err != null || snap == null) return;
+                    String status = snap.exists() ? snap.getString("status") : "ended";
+                    if (!snap.exists()
+                            || "ended".equals(status)
+                            || "cancelled".equals(status)
+                            || "canceled".equals(status)
+                            || "timeout".equals(status)
+                            || "declined".equals(status)
+                            || "busy".equals(status)) {
+                        handled = true;
+                        stopRinging();
+                        stopWatchingCallerCancel();
+                        NotificationStyler.cancelIncomingCall(this, callId);
+                        timeoutHandler.removeCallbacksAndMessages(null);
+                        finish();
+                    }
+                });
+    }
+
+    private void stopWatchingCallerCancel() {
+        if (callStateListener != null) {
+            callStateListener.remove();
+            callStateListener = null;
+        }
+    }
+
     @Override
     protected void onDestroy() {
         super.onDestroy();
         stopRinging();
+        stopWatchingCallerCancel();
+        NotificationStyler.cancelIncomingCall(this, callId);
         timeoutHandler.removeCallbacksAndMessages(null);
         historyExecutor.shutdownNow();
     }

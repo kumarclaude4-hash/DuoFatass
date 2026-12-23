@@ -4,7 +4,7 @@ package com.duoshield.app.call;
  * Pure decision logic for the call-session lifecycle, kept free of Android types so it can be
  * unit-tested on the JVM (the surrounding classes need libwebrtc / Firebase and cannot load there).
  */
-final class CallSessionPolicy {
+public final class CallSessionPolicy {
 
     private CallSessionPolicy() { }
 
@@ -57,5 +57,38 @@ final class CallSessionPolicy {
         long h = s / 3600, m = (s % 3600) / 60, sec = s % 60;
         return h > 0 ? String.format(java.util.Locale.US, "%d:%02d:%02d", h, m, sec)
                      : String.format(java.util.Locale.US, "%d:%02d", m, sec);
+    }
+
+    /**
+     * Should an incoming call be automatically rejected with status {@code "busy"}?
+     *
+     * <p>Yes when this device already has an active call with a different {@code callId}.
+     * Re-deliveries of the currently active call (e.g. a delayed FCM arriving after
+     * Firestore already rang and was answered) are never rejected as busy.
+     */
+    public static boolean shouldRejectAsBusy(boolean liveCallActive,
+                                             String liveCallId,
+                                             String incomingCallId) {
+        if (!liveCallActive) return false;
+        if (incomingCallId == null || incomingCallId.isEmpty()) return false;
+        return !incomingCallId.equals(liveCallId);
+    }
+
+    /**
+     * Should the remote video surface be visible instead of the avatar / "Camera off" placeholder?
+     * Only when a remote video track has arrived AND the remote peer has not turned their camera off.
+     */
+    static boolean shouldShowRemoteVideo(boolean hasRemoteVideoTrack, boolean remoteCameraOff) {
+        return hasRemoteVideoTrack && !remoteCameraOff;
+    }
+
+    /** Firestore field name this side writes when toggling its own camera. */
+    static String localVideoMutedField(boolean isCaller) {
+        return isCaller ? "callerVideoMuted" : "calleeVideoMuted";
+    }
+
+    /** Firestore field name this side reads to observe the remote peer's camera state. */
+    static String remoteVideoMutedField(boolean isCaller) {
+        return isCaller ? "calleeVideoMuted" : "callerVideoMuted";
     }
 }

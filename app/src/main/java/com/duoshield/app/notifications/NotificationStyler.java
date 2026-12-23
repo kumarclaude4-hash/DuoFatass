@@ -15,10 +15,47 @@ import com.duoshield.app.R;
 public class NotificationStyler {
 
     public static final String CH_MESSAGES = "duoshield_messages";
-    public static final String CH_SILENT   = "duoshield_silent";
-    public static final String CH_CALLS    = "duoshield_calls";
+    public static final String CH_SILENT        = "duoshield_silent";
+    public static final String CH_CALLS         = "duoshield_calls";
+    public static final String CH_CALLS_ONGOING = "duoshield_calls_ongoing";
 
     private static final int NOTIF_ID_CALL_BASE = 9000;
+
+    /** Non-negative notification ID for an incoming call in [9000, 9999]. */
+    public static int incomingCallNotifId(String callId) {
+        if (callId == null || callId.isEmpty()) return NOTIF_ID_CALL_BASE;
+        return NOTIF_ID_CALL_BASE + Math.floorMod(callId.hashCode(), 1000);
+    }
+
+    /** Cancels the ringing incoming-call notification for {@code callId}, if shown. */
+    public static void cancelIncomingCall(Context ctx, String callId) {
+        if (ctx == null) return;
+        try {
+            if (callId != null && !callId.isEmpty()) {
+                NotificationManagerCompat.from(ctx).cancel(incomingCallNotifId(callId));
+            }
+            cancelAllIncomingCalls(ctx);
+        } catch (Exception ignored) {}
+    }
+
+    /**
+     * Sweeps every active incoming-call notification in the {@code [9000, 9999]} ID range so
+     * no stale or duplicate ringing banner can ever sit over a live call or linger after hangup.
+     */
+    public static void cancelAllIncomingCalls(Context ctx) {
+        if (ctx == null) return;
+        try {
+            NotificationManager nm = ctx.getSystemService(NotificationManager.class);
+            if (nm != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                for (android.service.notification.StatusBarNotification sbn : nm.getActiveNotifications()) {
+                    int id = sbn.getId();
+                    if (id >= NOTIF_ID_CALL_BASE && id < NOTIF_ID_CALL_BASE + 1000) {
+                        nm.cancel(id);
+                    }
+                }
+            }
+        } catch (Exception ignored) {}
+    }
 
     public static void createChannels(Context ctx) {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return;
@@ -47,6 +84,13 @@ public class NotificationStyler {
                 .setContentType(android.media.AudioAttributes.CONTENT_TYPE_SONIFICATION)
                 .build());
         nm.createNotificationChannel(calls);
+
+        NotificationChannel callsOngoing = new NotificationChannel(
+            CH_CALLS_ONGOING, "Ongoing calls", NotificationManager.IMPORTANCE_LOW);
+        callsOngoing.setDescription("Active DuoShield voice and video calls");
+        callsOngoing.enableVibration(false);
+        callsOngoing.setSound(null, null);
+        nm.createNotificationChannel(callsOngoing);
     }
 
     /**
@@ -70,20 +114,48 @@ public class NotificationStyler {
             fullScreenIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK |
                     Intent.FLAG_ACTIVITY_CLEAR_TOP | Intent.FLAG_ACTIVITY_SINGLE_TOP);
 
-            PendingIntent fullScreenPi = PendingIntent.getActivity(ctx, callId.hashCode(),
+            int reqBase = callId != null ? Math.floorMod(callId.hashCode(), 100000) : 0;
+
+            PendingIntent fullScreenPi = PendingIntent.getActivity(ctx, reqBase,
                     fullScreenIntent,
+                    PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
+
+            Intent answerIntent = new Intent(ctx,
+                    com.duoshield.app.call.IncomingCallActivity.class);
+            answerIntent.putExtra(
+                    com.duoshield.app.call.IncomingCallActivity.EXTRA_CALL_ID, callId);
+            answerIntent.putExtra(
+                    com.duoshield.app.call.IncomingCallActivity.EXTRA_CALLER_ID, callerId);
+            answerIntent.putExtra(
+                    com.duoshield.app.call.IncomingCallActivity.EXTRA_CALLER_NAME, callerName);
+            answerIntent.putExtra(
+                    com.duoshield.app.call.IncomingCallActivity.EXTRA_IS_VIDEO, isVideo);
+            answerIntent.putExtra("auto_answer", true);
+            answerIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK |
+                    Intent.FLAG_ACTIVITY_CLEAR_TOP | Intent.FLAG_ACTIVITY_SINGLE_TOP);
+            PendingIntent answerPi = PendingIntent.getActivity(ctx, reqBase + 2,
+                    answerIntent,
                     PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
 
             Intent declineIntent = new Intent(ctx,
                     com.duoshield.app.call.IncomingCallActivity.class);
             declineIntent.putExtra(
                     com.duoshield.app.call.IncomingCallActivity.EXTRA_CALL_ID, callId);
+            declineIntent.putExtra(
+                    com.duoshield.app.call.IncomingCallActivity.EXTRA_CALLER_ID, callerId);
+            declineIntent.putExtra(
+                    com.duoshield.app.call.IncomingCallActivity.EXTRA_CALLER_NAME, callerName);
+            declineIntent.putExtra(
+                    com.duoshield.app.call.IncomingCallActivity.EXTRA_IS_VIDEO, isVideo);
             declineIntent.putExtra("auto_decline", true);
-            PendingIntent declinePi = PendingIntent.getActivity(ctx, callId.hashCode() + 1,
+            declineIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK |
+                    Intent.FLAG_ACTIVITY_CLEAR_TOP | Intent.FLAG_ACTIVITY_SINGLE_TOP);
+            PendingIntent declinePi = PendingIntent.getActivity(ctx, reqBase + 1,
                     declineIntent,
                     PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
 
             String title = callerName + (isVideo ? " • Video call" : " • Voice call");
+            int answerIcon = isVideo ? R.drawable.ic_videocam : R.drawable.ic_call_phone;
 
             NotificationCompat.Builder builder = new NotificationCompat.Builder(ctx, CH_CALLS)
                     .setSmallIcon(R.drawable.ic_call_phone)
@@ -93,12 +165,13 @@ public class NotificationStyler {
                     .setCategory(NotificationCompat.CATEGORY_CALL)
                     .setAutoCancel(true)
                     .setOngoing(true)
+                    .setTimeoutAfter(32_000L)
                     .setFullScreenIntent(fullScreenPi, true)
                     .setContentIntent(fullScreenPi)
                     .addAction(R.drawable.ic_call_end, "Decline", declinePi)
-                    .addAction(R.drawable.ic_call_phone, "Answer", fullScreenPi);
+                    .addAction(answerIcon, "Answer", answerPi);
 
-            int notifId = NOTIF_ID_CALL_BASE + callId.hashCode() % 1000;
+            int notifId = incomingCallNotifId(callId);
             NotificationManagerCompat.from(ctx).notify(notifId, builder.build());
         } catch (Exception e) {
             android.util.Log.w("NotificationStyler", "showIncomingCall failed: " + com.duoshield.app.util.LogRedact.error(e));
@@ -115,7 +188,7 @@ public class NotificationStyler {
                     .setContentText("Missed call from " + callerName)
                     .setPriority(NotificationCompat.PRIORITY_DEFAULT)
                     .setAutoCancel(true);
-            int notifId = NOTIF_ID_CALL_BASE + 500 + (callId != null ? callId.hashCode() % 500 : 0);
+            int notifId = NOTIF_ID_CALL_BASE + 1000 + (callId != null ? Math.floorMod(callId.hashCode(), 500) : 0);
             NotificationManagerCompat.from(ctx).notify(notifId, builder.build());
         } catch (Exception ignored) {}
     }

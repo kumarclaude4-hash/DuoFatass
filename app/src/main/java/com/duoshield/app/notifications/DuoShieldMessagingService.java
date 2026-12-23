@@ -158,10 +158,29 @@ public class DuoShieldMessagingService extends FirebaseMessagingService {
         }
         if (callerName == null || callerName.isEmpty()) callerName = "DuoShield";
 
+        // Dedup — IncomingCallWatcher may already have handled (or rejected) this call.
+        if (com.duoshield.app.call.IncomingCallWatcher.isShown(callId)) {
+            Log.d(TAG, "call_invite already handled: callId=" + callId);
+            return;
+        }
         // Register in the shared dedup set BEFORE showing the notification so that
         // IncomingCallWatcher (the Firestore-based backup path) does not fire a
         // second ringing screen for the same call.
         com.duoshield.app.call.IncomingCallWatcher.markShown(callId);
+
+        // Auto-reject as "busy" when already in a different active call instead of
+        // ringing over the live call.
+        com.duoshield.app.call.CallSession live = com.duoshield.app.call.CallSession.current();
+        if (com.duoshield.app.call.CallSessionPolicy.shouldRejectAsBusy(
+                live != null && live.isActive(),
+                live != null ? live.callId() : null,
+                callId)) {
+            Log.i(TAG, "Auto-rejecting FCM call_invite " + callId + " — already in active call");
+            new com.duoshield.app.call.CallSignalRepository(this).writeBusy(callId);
+            NotificationHelper.createChannel(this);
+            NotificationStyler.showMissedCall(this, callerName, callId);
+            return;
+        }
 
         // Show full-screen intent notification (works from background/killed state)
         NotificationHelper.createChannel(this);

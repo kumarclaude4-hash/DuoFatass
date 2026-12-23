@@ -17,7 +17,8 @@
         android:id="@+id/ivAudioIcon"
         android:layout_width="26dp"
         android:layout_height="26dp"
-        android:src="@drawable/ic_speaker_on" />
+        android:src="@drawable/ic_speaker_on"
+        app:tint="#F4F1FA" />
 
     <TextView
         android:id="@+id/tvAudioLabel"

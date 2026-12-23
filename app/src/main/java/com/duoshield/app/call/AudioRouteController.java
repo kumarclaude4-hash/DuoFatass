@@ -78,6 +78,17 @@ public class AudioRouteController {
     private int savedVoiceVolume = -1;
     /** Media-layer mute, injected by the call session. Null outside an active call. */
     private OutputMuter outputMuter;
+    /**
+     * Tracks whether the user explicitly tapped a non-headset output in the picker.
+     * Until they do, connected Bluetooth or wired earbuds always take priority — including
+     * when WebRTC initializes audio or when earbuds connect mid-call.
+     */
+    private volatile boolean userOverrodeHeadset = false;
+    /** Optimistic route while an async Bluetooth SCO / BLE Audio switch is settling. */
+    private volatile Kind pendingKind = null;
+    private volatile long pendingKindUntilMs = 0L;
+    private Runnable routeChangedCallback;
+    private Object commDeviceListener;
 
     public AudioRouteController(Context context) {
         this.context = context.getApplicationContext();
@@ -89,6 +100,37 @@ public class AudioRouteController {
         this.outputMuter = muter;
     }
 
+    /** Registers a callback fired whenever the active communication device changes (API 31+). */
+    public void setOnRouteChangedListener(Runnable callback) {
+        this.routeChangedCallback = callback;
+        if (am == null || Build.VERSION.SDK_INT < Build.VERSION_CODES.S) return;
+        unregisterCommDeviceListener();
+        if (callback == null) return;
+        try {
+            AudioManager.OnCommunicationDeviceChangedListener l = device -> {
+                pendingKind = null;
+                pendingKindUntilMs = 0L;
+                Runnable cb = routeChangedCallback;
+                if (cb != null) cb.run();
+            };
+            am.addOnCommunicationDeviceChangedListener(context.getMainExecutor(), l);
+            commDeviceListener = l;
+        } catch (Exception e) {
+            Log.w(TAG, "addOnCommunicationDeviceChangedListener failed (" + com.duoshield.app.util.LogRedact.error(e) + ")");
+        }
+    }
+
+    private void unregisterCommDeviceListener() {
+        if (am == null || Build.VERSION.SDK_INT < Build.VERSION_CODES.S) return;
+        if (commDeviceListener instanceof AudioManager.OnCommunicationDeviceChangedListener) {
+            try {
+                am.removeOnCommunicationDeviceChangedListener(
+                        (AudioManager.OnCommunicationDeviceChangedListener) commDeviceListener);
+            } catch (Exception ignored) { }
+            commDeviceListener = null;
+        }
+    }
+
     // ── Session ───────────────────────────────────────────────────────────────
 
     /**
@@ -97,21 +139,42 @@ public class AudioRouteController {
      */
     public void beginSession(boolean videoCall) {
         if (am == null) return;
+        userOverrodeHeadset = false;
         am.setMode(AudioManager.MODE_IN_COMMUNICATION);
 
         Route headset = firstOf(Kind.BLUETOOTH);
         if (headset == null) headset = firstOf(Kind.WIRED);
         if (headset != null) {
-            apply(headset);
+            applyInternal(headset, false);
             return;
         }
         Route preferred = firstOf(videoCall ? Kind.SPEAKER : Kind.EARPIECE);
-        if (preferred != null) apply(preferred);
+        if (preferred != null) applyInternal(preferred, false);
+    }
+
+    /**
+     * Re-asserts Bluetooth or wired earbuds if connected and the user has not explicitly
+     * overridden the route to Speaker/Phone/Muted. Called after WebRTC starts audio and when
+     * Bluetooth earbuds connect mid-call, because WebRTC's AudioTrack/AudioRecord startup can
+     * reset the communication device on some OEM Android 12–15 builds.
+     */
+    public boolean ensureHeadsetIfConnected() {
+        if (am == null || userOverrodeHeadset || outputMuted) return false;
+        Route headset = firstOf(Kind.BLUETOOTH);
+        if (headset == null) headset = firstOf(Kind.WIRED);
+        if (headset == null) return false;
+        if (currentKind() == headset.kind && pendingKind == null) return true;
+        return applyInternal(headset, false);
     }
 
     /** Restores volume and releases any device selection when the call ends. */
     public void endSession() {
         if (am == null) return;
+        unregisterCommDeviceListener();
+        routeChangedCallback = null;
+        pendingKind = null;
+        pendingKindUntilMs = 0L;
+        userOverrodeHeadset = false;
         restoreVolume();
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
             try { am.clearCommunicationDevice(); } catch (Exception ignored) { }
@@ -161,8 +224,17 @@ public class AudioRouteController {
         addFirstMatch(routes, devices, Kind.EARPIECE);
         addFirstMatch(routes, devices, Kind.WIRED);
 
+        // Add voice-communication Bluetooth endpoints (BLE headset, SCO, hearing aid) first
+        // so firstOf(Kind.BLUETOOTH) always selects a communication-capable earbud endpoint
+        // rather than a media-only A2DP profile.
         for (AudioDeviceInfo d : devices) {
-            if (kindOf(d.getType()) == Kind.BLUETOOTH) {
+            int t = d.getType();
+            if (kindOf(t) == Kind.BLUETOOTH && t != AudioDeviceInfo.TYPE_BLUETOOTH_A2DP) {
+                routes.add(new Route(Kind.BLUETOOTH, labelFor(d), d.getId()));
+            }
+        }
+        for (AudioDeviceInfo d : devices) {
+            if (d.getType() == AudioDeviceInfo.TYPE_BLUETOOTH_A2DP) {
                 routes.add(new Route(Kind.BLUETOOTH, labelFor(d), d.getId()));
             }
         }
@@ -173,10 +245,16 @@ public class AudioRouteController {
     public Kind currentKind() {
         if (outputMuted) return Kind.MUTED;
         if (am == null) return Kind.EARPIECE;
+        if (pendingKind != null && System.currentTimeMillis() < pendingKindUntilMs) {
+            return pendingKind;
+        }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
             try {
                 AudioDeviceInfo dev = am.getCommunicationDevice();
-                if (dev != null) return kindOf(dev.getType());
+                if (dev != null) {
+                    Kind k = kindOf(dev.getType());
+                    if (k != null) return k;
+                }
             } catch (Exception ignored) { }
             return Kind.EARPIECE;
         }
@@ -207,9 +285,21 @@ public class AudioRouteController {
      *         never took effect.
      */
     public boolean apply(Route route) {
+        return applyInternal(route, true);
+    }
+
+    private boolean applyInternal(Route route, boolean fromUser) {
         if (am == null || route == null) return false;
 
-        if (route.kind == Kind.MUTED) return muteOutput();
+        if (fromUser) {
+            userOverrodeHeadset = (route.kind != Kind.BLUETOOTH && route.kind != Kind.WIRED);
+        }
+
+        if (route.kind == Kind.MUTED) {
+            pendingKind = null;
+            pendingKindUntilMs = 0L;
+            return muteOutput();
+        }
 
         // Leaving MUTED — bring the call stream back before switching device.
         restoreVolume();
@@ -224,7 +314,14 @@ public class AudioRouteController {
             }
             try {
                 boolean ok = am.setCommunicationDevice(target);
-                if (!ok) Log.w(TAG, "setCommunicationDevice rejected " + route.kind);
+                if (ok) {
+                    // Bluetooth SCO / BLE Audio links settle asynchronously (100–400 ms);
+                    // remember the accepted route briefly so the header icon paints accurately.
+                    pendingKind = route.kind;
+                    pendingKindUntilMs = System.currentTimeMillis() + 1500L;
+                } else {
+                    Log.w(TAG, "setCommunicationDevice rejected " + route.kind);
+                }
                 return ok;
             } catch (Exception e) {
                 Log.w(TAG, "setCommunicationDevice failed (" + com.duoshield.app.util.LogRedact.error(e) + ")");
@@ -239,11 +336,14 @@ public class AudioRouteController {
                     am.setSpeakerphoneOn(false);
                     am.setBluetoothScoOn(true);
                     am.startBluetoothSco();
+                    pendingKind = Kind.BLUETOOTH;
+                    pendingKindUntilMs = System.currentTimeMillis() + 1500L;
                     return true;
                 case SPEAKER:
                     am.stopBluetoothSco();
                     am.setBluetoothScoOn(false);
                     am.setSpeakerphoneOn(true);
+                    pendingKind = null;
                     return true;
                 case WIRED:
                 case EARPIECE:
@@ -251,6 +351,7 @@ public class AudioRouteController {
                     am.stopBluetoothSco();
                     am.setBluetoothScoOn(false);
                     am.setSpeakerphoneOn(false);
+                    pendingKind = null;
                     return true;
             }
         } catch (Exception e) {
@@ -341,6 +442,17 @@ public class AudioRouteController {
             // Prefer the exact device the user tapped (two paired headsets are both listed).
             for (AudioDeviceInfo d : devices) {
                 if (d.getId() == route.deviceId) return d;
+            }
+            // Prefer true voice-communication Bluetooth endpoints (BLE headset / SCO) over A2DP.
+            if (route.kind == Kind.BLUETOOTH) {
+                for (AudioDeviceInfo d : devices) {
+                    int t = d.getType();
+                    if (t == AudioDeviceInfo.TYPE_BLE_HEADSET
+                            || t == AudioDeviceInfo.TYPE_BLUETOOTH_SCO
+                            || t == AudioDeviceInfo.TYPE_HEARING_AID) {
+                        return d;
+                    }
+                }
             }
             for (AudioDeviceInfo d : devices) {
                 if (kindOf(d.getType()) == route.kind) return d;

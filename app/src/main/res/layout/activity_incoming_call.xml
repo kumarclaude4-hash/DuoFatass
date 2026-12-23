@@ -75,7 +75,7 @@
     <View android:layout_width="0dp" android:layout_height="0dp"
         android:layout_weight="1" />
 
-    <!-- Accept / Decline buttons — icon-only, no text labels -->
+    <!-- Accept / Decline buttons with accessible labels -->
     <LinearLayout
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
@@ -103,6 +103,13 @@
                 android:clickable="true"
                 android:focusable="true"
                 android:contentDescription="Decline call" />
+            <TextView
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="10dp"
+                android:text="Decline"
+                android:textColor="#CCFFFFFF"
+                android:textSize="14sp" />
         </LinearLayout>
 
         <!-- Accept -->
@@ -123,6 +130,13 @@
                 android:clickable="true"
                 android:focusable="true"
                 android:contentDescription="Accept call" />
+            <TextView
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="10dp"
+                android:text="Answer"
+                android:textColor="#CCFFFFFF"
+                android:textSize="14sp" />
         </LinearLayout>
 
     </LinearLayout>

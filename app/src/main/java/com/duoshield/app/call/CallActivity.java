@@ -184,15 +184,17 @@ public class CallActivity extends AppCompatActivity implements CallSession.UiHoo
     private BottomSheetDialog audioOutputSheet;
 
     // ── State ─────────────────────────────────────────────────────────────────
-    private boolean isMuted      = false;
-    private boolean isCameraOff  = false;
-    private boolean isSpeakerOn  = false;
+    private boolean isMuted         = false;
+    private boolean isCameraOff     = false;
+    private boolean remoteCameraOff = false;
+    private boolean isSpeakerOn     = false;
     private boolean isCaller;
     private boolean isVideo;
     private String  partnerName;
     private String  myUid;
     private String  callId;
     private String  partnerId;
+    private volatile byte[] callChatKey;
 
     /** Cancels the TURN-credential wait if the activity is destroyed before it fires. */
     private Handler turnTimeoutHandler;
@@ -269,7 +271,13 @@ public class CallActivity extends AppCompatActivity implements CallSession.UiHoo
                 ? getIntent().getStringExtra(EXTRA_CALLEE_ID)
                 : getIntent().getStringExtra(EXTRA_CALLER_ID);
 
-        if (partnerName == null) partnerName = "Unknown";
+        if (partnerName == null || partnerName.trim().isEmpty()) {
+            partnerName = "Unknown";
+        } else {
+            partnerName = partnerName.trim();
+        }
+        // Always clear any lingering incoming-call notification so it cannot sit over the live call.
+        com.duoshield.app.notifications.NotificationStyler.cancelIncomingCall(this, callId);
 
         // Only one call can exist. If one is already live, this launch is either a request to
         // return to it (notification, return-to-call bar, PiP, recreation) or an attempt to
@@ -362,7 +370,10 @@ public class CallActivity extends AppCompatActivity implements CallSession.UiHoo
         // doStartCall is idempotent — the timeout and the callback both reference it;
         // the boolean guard ensures the PeerConnection is created exactly once.
         final Runnable doStartCall = () -> {
-            if (started[0]) return;
+            // Never launch a ghost WebRTC call if the user already hung up or the screen closed
+            // while TURN prefetch was still in flight.
+            if (started[0] || endedByUser || isFinishing() || isDestroyed()
+                    || session == null || !session.isActive()) return;
             started[0] = true;
 
             // BUG FIX — local video was always blank:
@@ -432,18 +443,20 @@ public class CallActivity extends AppCompatActivity implements CallSession.UiHoo
         // regardless of TURN availability, so the call can still connect via P2P if
         // credentials are slow.  3 s is enough for a warm disk cache hit (<100 ms) or
         // a single fast network round-trip, while staying well inside the 30 s ring window.
-        turnTimeoutHandler.postDelayed(() -> {
+        final Runnable turnTimeoutRunnable = () -> {
             if (!TurnCredentialCache.get().isValid()) {
                 Log.w(TAG, "TURN credentials not ready after 3 s — starting with STUN/host only");
             }
             doStartCall.run();
-        }, 3_000);
+        };
+        turnTimeoutHandler.postDelayed(turnTimeoutRunnable, 3_000);
 
         // Preferred path: start as soon as credentials are confirmed ready (typically <1 s
         // if the disk cache is warm, or a few seconds for a fresh network fetch).
         TurnCredentialFetcher.prefetch(success -> runOnUiThread(() -> {
+            if (endedByUser || isFinishing() || isDestroyed()) return;
             Log.d(TAG, "TURN prefetch done (success=" + success + ") — starting call");
-            turnTimeoutHandler.removeCallbacks(doStartCall);
+            turnTimeoutHandler.removeCallbacks(turnTimeoutRunnable);
             doStartCall.run();
         }));
 
@@ -531,6 +544,9 @@ public class CallActivity extends AppCompatActivity implements CallSession.UiHoo
      */
     private void endCall() {
         endedByUser = true;      // tells onDestroy() this is a hang-up, not a detach
+        // Detach video sinks BEFORE hangup() disposes native tracks/EGL so the SurfaceView
+        // GL thread never renders a disposed track and glitches after hangup.
+        detachVideoSinks();
         if (session != null) session.endCall();
         else if (callManager != null) callManager.hangup();
         finish();
@@ -796,9 +812,10 @@ public class CallActivity extends AppCompatActivity implements CallSession.UiHoo
         partnerId   = s.partnerId;
         myUid       = s.myUid;
         callId      = s.callId();
-        isMuted     = s.isMuted();
-        isCameraOff = s.isCameraOff();
-        callStartMs = s.callStartMs();
+        isMuted         = s.isMuted();
+        isCameraOff     = s.isCameraOff();
+        remoteCameraOff = s.isRemoteCameraOff();
+        callStartMs     = s.callStartMs();
 
         bindViews();
         setupButtons();
@@ -808,6 +825,7 @@ public class CallActivity extends AppCompatActivity implements CallSession.UiHoo
         // Re-render the live tracks into the fresh surfaces.
         VideoTrack remote = callManager.getRemoteVideoTrack();
         if (remote != null) onRemoteVideoTrack(remote);
+        else applyRemoteCameraUi();
         VideoTrack local = callManager.getLocalVideoTrack();
         if (local != null) onLocalVideoTrack(local);
         if (localVideoView != null) localVideoView.setMirror(callManager.isFrontCamera());
@@ -867,6 +885,13 @@ public class CallActivity extends AppCompatActivity implements CallSession.UiHoo
         });
         localVideoView      = findViewById(R.id.localVideoView);
         localVideoPip       = findViewById(R.id.localVideoPip);
+        if (localVideoPip != null) {
+            localVideoPip.setOutlineProvider(android.view.ViewOutlineProvider.BACKGROUND);
+            localVideoPip.setClipToOutline(true);
+        }
+        if (localVideoView != null) {
+            localVideoView.setZOrderMediaOverlay(true);
+        }
         voiceOnlyBg         = findViewById(R.id.voiceOnlyBg);
         tvCallPartnerName   = findViewById(R.id.tvCallPartnerName);
         tvCallStatus        = findViewById(R.id.tvCallStatus);
@@ -1339,6 +1364,13 @@ public class CallActivity extends AppCompatActivity implements CallSession.UiHoo
         // duplicate listener that would double-banner every message.
         if (chatMessageListener != null) return;
 
+        if (callChatKey == null && partnerId != null) {
+            InCallChatCrypto.resolveKeyAsync(this, partnerId, callId, new InCallChatCrypto.KeyCallback() {
+                @Override public void onKeyReady(byte[] key) { callChatKey = key; }
+                @Override public void onKeyUnavailable() { }
+            });
+        }
+
         chatMessageListener = FirebaseFirestore.getInstance()
                 .collection("calls").document(callId)
                 .collection("chat")
@@ -1387,6 +1419,20 @@ public class CallActivity extends AppCompatActivity implements CallSession.UiHoo
                         // Set.add() returns false when the id was already present, so this
                         // is both the "already bannered" check and the record, in one step.
                         if (!seenChatMsgIds.add(dc.getDocument().getId())) continue;
+                        if (InCallChatCrypto.isEncrypted(text)) {
+                            byte[] key = callChatKey;
+                            Long tsObj = dc.getDocument().getLong("ts");
+                            long ts = tsObj != null ? tsObj : 0L;
+                            if (key != null) {
+                                try {
+                                    text = InCallChatCrypto.decrypt(key, callId, senderId, ts, text);
+                                } catch (Exception ex) {
+                                    text = "New encrypted message";
+                                }
+                            } else {
+                                text = "New encrypted message";
+                            }
+                        }
                         String preview = text.length() > 48 ? text.substring(0, 48) + "…" : text;
                         runOnUiThread(() -> deliverNewMessageBanner(preview));
                     }
@@ -1467,6 +1513,7 @@ public class CallActivity extends AppCompatActivity implements CallSession.UiHoo
         Intent intent = new Intent(this, InCallChatActivity.class);
         intent.putExtra(InCallChatActivity.EXTRA_CALL_ID,      callId);
         intent.putExtra(InCallChatActivity.EXTRA_MY_UID,       myUid);
+        intent.putExtra(InCallChatActivity.EXTRA_PARTNER_ID,   partnerId);
         intent.putExtra(InCallChatActivity.EXTRA_PARTNER_NAME, partnerName);
         // Drives whether the chat screen floats the video PiP — there is nothing to show on a
         // voice-only call.
@@ -1544,10 +1591,46 @@ public class CallActivity extends AppCompatActivity implements CallSession.UiHoo
     @Override
     public void onRemoteVideoTrack(VideoTrack track) {
         runOnUiThread(() -> {
-            remoteVideoView.setVisibility(View.VISIBLE);
-            voiceOnlyBg.setVisibility(View.GONE);
             track.addSink(remoteVideoView);
+            applyRemoteCameraUi();
         });
+    }
+
+    @Override
+    public void onRemoteCameraChanged(boolean enabled) {
+        runOnUiThread(() -> {
+            remoteCameraOff = !enabled;
+            applyRemoteCameraUi();
+        });
+    }
+
+    @Override
+    public void onCallBusy() {
+        runOnUiThread(() -> {
+            if (tvCallStatus != null) tvCallStatus.setText("Busy");
+            Toast.makeText(this, partnerName + " is busy on another call", Toast.LENGTH_LONG).show();
+        });
+    }
+
+    private void applyRemoteCameraUi() {
+        boolean hasTrack = callManager != null && callManager.getRemoteVideoTrack() != null;
+        boolean showVideo = CallSessionPolicy.shouldShowRemoteVideo(hasTrack, remoteCameraOff);
+        if (remoteVideoView != null) {
+            remoteVideoView.setVisibility(showVideo ? View.VISIBLE : View.GONE);
+        }
+        if (voiceOnlyBg != null) {
+            voiceOnlyBg.setVisibility(showVideo ? View.GONE : View.VISIBLE);
+        }
+        if (isVideo && callManager != null
+                && callManager.getCurrentState() == CallManager.CallState.CONNECTED) {
+            String statusText = remoteCameraOff ? "Camera off" : "";
+            if (tvCallStatus != null) tvCallStatus.setText(statusText);
+            if (tvCallStatusOverlay != null) {
+                tvCallStatusOverlay.setText(statusText);
+                tvCallStatusOverlay.setVisibility(statusText.isEmpty() ? View.GONE : View.VISIBLE);
+            }
+        }
+        updatePipParams();
     }
 
     @Override
@@ -1603,13 +1686,14 @@ public class CallActivity extends AppCompatActivity implements CallSession.UiHoo
             case CONNECTED:
                 // The timer is NOT started here: it waits for the shared server anchor in
                 // onCallTimerAnchor() so both devices count from the same instant.
-                statusText = "";
+                statusText = (isVideo && remoteCameraOff) ? "Camera off" : "";
                 break;
             case ENDED:
                 // The history row is written by CallSession (once, with or without a screen).
                 statusText = "Call ended";
                 durationHandler.removeCallbacksAndMessages(null);
                 durationTickScheduled = false;
+                detachVideoSinks();
                 finish();
                 return;
             case FAILED:

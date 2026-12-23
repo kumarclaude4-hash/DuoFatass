@@ -146,6 +146,19 @@ public class IncomingCallWatcher {
         // Mark now (before the async fetch) so a racing FCM doesn't duplicate.
         markShown(callId);
 
+        // Auto-reject as "busy" when already in a different active call instead of
+        // ringing over the live call.
+        CallSession live = CallSession.current();
+        if (CallSessionPolicy.shouldRejectAsBusy(
+                live != null && live.isActive(),
+                live != null ? live.callId() : null,
+                callId)) {
+            Log.i(TAG, "Auto-rejecting incoming call " + callId + " — already in active call");
+            new CallSignalRepository(context).writeBusy(callId);
+            notifyMissedWhileBusy(callerId, callId);
+            return;
+        }
+
         // Fetch the caller's display name, then show the ringing screen.
         FirebaseFirestore.getInstance()
                 .collection("users")
@@ -172,6 +185,25 @@ public class IncomingCallWatcher {
                     com.duoshield.app.notifications.NotificationHelper.createChannel(context);
                     com.duoshield.app.notifications.NotificationStyler.showIncomingCall(
                             context, "DuoShield", callId, callerId, isVideo);
+                });
+    }
+
+    private void notifyMissedWhileBusy(String callerId, String callId) {
+        FirebaseFirestore.getInstance()
+                .collection("users")
+                .document(callerId)
+                .get()
+                .addOnSuccessListener(userSnap -> {
+                    String name = userSnap.getString("displayName");
+                    if (name == null || name.trim().isEmpty()) name = "DuoShield";
+                    com.duoshield.app.notifications.NotificationHelper.createChannel(context);
+                    com.duoshield.app.notifications.NotificationStyler.showMissedCall(context, name, callId);
+                })
+                .addOnFailureListener(e -> {
+                    Log.w(TAG, "Could not fetch busy caller name for " + LogRedact.uid(callerId)
+                            + " (" + e.getClass().getSimpleName() + ")");
+                    com.duoshield.app.notifications.NotificationHelper.createChannel(context);
+                    com.duoshield.app.notifications.NotificationStyler.showMissedCall(context, "DuoShield", callId);
                 });
     }
 }

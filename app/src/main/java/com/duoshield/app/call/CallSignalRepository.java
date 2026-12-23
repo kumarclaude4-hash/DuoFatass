@@ -112,6 +112,25 @@ public class CallSignalRepository {
                 .addOnFailureListener(e -> Log.w(TAG, "writeStatus failed (non-fatal): " + com.duoshield.app.util.LogRedact.error(e)));
     }
 
+    /** Marks an incoming call as rejected because the callee is already in another call. */
+    public void writeBusy(String callId) {
+        if (callId == null || callId.isEmpty()) return;
+        writeStatus(callId, "busy", "busy");
+    }
+
+    /**
+     * Broadcasts whether this peer's camera is muted so the remote UI can swap cleanly
+     * between the video surface and an avatar + "Camera off" state instead of freezing
+     * on the last decoded frame.
+     */
+    public void writeVideoMuted(String callId, boolean isCaller, boolean muted) {
+        if (callId == null || callId.isEmpty()) return;
+        if (!reserveWrite()) return;
+        String field = CallSessionPolicy.localVideoMutedField(isCaller);
+        callRef(callId).update(field, muted)
+                .addOnFailureListener(e -> Log.w(TAG, "writeVideoMuted failed (non-fatal): " + com.duoshield.app.util.LogRedact.error(e)));
+    }
+
     public void addCallerCandidate(String callId, String candidateJson,
                                    String sdpMid, int sdpMLineIndex) {
         Map<String, Object> data = new HashMap<>();
