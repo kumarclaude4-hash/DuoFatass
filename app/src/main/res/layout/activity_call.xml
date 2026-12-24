@@ -110,9 +110,9 @@
 
             <ImageView
                 android:id="@+id/btnBack"
-                android:layout_width="44dp"
-                android:layout_height="44dp"
-                android:padding="10dp"
+                android:layout_width="48dp"
+                android:layout_height="48dp"
+                android:padding="12dp"
                 android:src="@drawable/ic_arrow_back"
                 android:background="?attr/selectableItemBackgroundBorderless"
                 app:tint="#FFFFFF"
@@ -177,9 +177,9 @@
 
             <ImageView
                 android:id="@+id/btnSpeaker"
-                android:layout_width="44dp"
-                android:layout_height="44dp"
-                android:padding="10dp"
+                android:layout_width="48dp"
+                android:layout_height="48dp"
+                android:padding="12dp"
                 android:src="@drawable/ic_speaker_on"
                 android:background="@drawable/bg_call_btn_circle"
                 app:tint="#FFFFFF"
@@ -217,10 +217,10 @@
 
             <ImageView
                 android:id="@+id/btnTurnWarningDismiss"
-                android:layout_width="32dp"
-                android:layout_height="32dp"
-                android:layout_marginStart="8dp"
-                android:padding="6dp"
+                android:layout_width="48dp"
+                android:layout_height="48dp"
+                android:layout_marginStart="4dp"
+                android:padding="14dp"
                 android:src="@drawable/ic_close"
                 app:tint="#FFEEAA"
                 android:clickable="true"

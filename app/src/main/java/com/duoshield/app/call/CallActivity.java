@@ -1075,9 +1075,11 @@ public class CallActivity extends AppCompatActivity implements CallSession.UiHoo
     private void bindViews() {
         remoteVideoView     = findViewById(R.id.remoteVideoView);
         // The very first onResume() can run before layout, when there is no rect to hint yet.
-        remoteVideoView.addOnLayoutChangeListener((v, l, t, r, b, ol, ot, or, ob) -> {
-            if (r - l != or - ol || b - t != ob - ot) updatePipParams();
-        });
+        if (remoteVideoView != null) {
+            remoteVideoView.addOnLayoutChangeListener((v, l, t, r, b, ol, ot, or, ob) -> {
+                if (r - l != or - ol || b - t != ob - ot) updatePipParams();
+            });
+        }
         localVideoView      = findViewById(R.id.localVideoView);
         localVideoPip       = findViewById(R.id.localVideoPip);
         if (localVideoPip != null) {
@@ -1322,7 +1324,7 @@ public class CallActivity extends AppCompatActivity implements CallSession.UiHoo
                             btnFlipCamera.getLocationOnScreen(loc);
                             float rx = event.getRawX();
                             float ry = event.getRawY();
-                            int pad = dp(8);
+                            int pad = dp(10);
                             if (rx >= loc[0] - pad && rx <= loc[0] + btnFlipCamera.getWidth() + pad
                                     && ry >= loc[1] - pad && ry <= loc[1] + btnFlipCamera.getHeight() + pad) {
                                 btnFlipCamera.performClick();
@@ -2195,7 +2197,9 @@ public class CallActivity extends AppCompatActivity implements CallSession.UiHoo
                 durationHandler.removeCallbacksAndMessages(null);
                 durationTickScheduled = false;
                 Toast.makeText(this, "Call failed — check your network", Toast.LENGTH_LONG).show();
-                new Handler(Looper.getMainLooper()).postDelayed(this::finish, 2000);
+                durationHandler.postDelayed(() -> {
+                    if (!isFinishing() && !isDestroyed()) finish();
+                }, 2000);
                 break;
             default: statusText = ""; break;
         }
@@ -2314,7 +2318,7 @@ public class CallActivity extends AppCompatActivity implements CallSession.UiHoo
                     PowerManager.PROXIMITY_SCREEN_OFF_WAKE_LOCK,
                     "duoshield:proximity_call");
             proximityWakeLock.setReferenceCounted(false);
-            proximityWakeLock.acquire();
+            proximityWakeLock.acquire(4L * 60L * 60L * 1000L);
             Log.d(TAG, "Proximity wake lock acquired");
         }
     }

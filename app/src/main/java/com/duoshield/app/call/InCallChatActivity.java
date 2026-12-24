@@ -122,8 +122,8 @@ public class InCallChatActivity extends AppCompatActivity {
             new android.os.Handler(android.os.Looper.getMainLooper());
     private final Runnable pipRefresh = new Runnable() {
         @Override public void run() {
-            if (isInPictureInPictureMode() && !CallSession.isLive()) {
-                finish();                      // call ended while floating — close the window
+            if (!CallSession.isLive()) {
+                finish();                      // call ended — close in-call chat
                 return;
             }
             syncPip();
@@ -537,7 +537,11 @@ public class InCallChatActivity extends AppCompatActivity {
         CallSession s = CallSession.current();
         VideoTrack rawLocal  = call.getLocalVideoTrack();
         VideoTrack rawRemote = call.getRemoteVideoTrack();
-        boolean localCamOff  = (s != null && s.isCameraOff()) || rawLocal == null || !rawLocal.enabled();
+        boolean rawLocalEnabled = false;
+        if (rawLocal != null) {
+            try { rawLocalEnabled = rawLocal.enabled(); } catch (IllegalStateException ignored) {}
+        }
+        boolean localCamOff  = (s != null && s.isCameraOff()) || !rawLocalEnabled;
         boolean remoteCamOff = (s != null && s.isRemoteCameraOff()) || rawRemote == null;
         VideoTrack local  = localCamOff ? null : rawLocal;
         VideoTrack remote = remoteCamOff ? null : rawRemote;
