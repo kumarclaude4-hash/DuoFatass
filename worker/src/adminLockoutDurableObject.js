@@ -151,8 +151,14 @@ export class AdminLockoutCounter {
       return json({ allowed: true, used: next, limit: MAX_R2_CLASS_A_MONTHLY, monthKey });
     }
 
-    const windowMs = Number.isFinite(body.windowMs) && body.windowMs > 0 ? body.windowMs : DEFAULT_WINDOW_MS;
-    const maxFails = Number.isFinite(body.maxFails) && body.maxFails > 0 ? body.maxFails : DEFAULT_MAX_FAILS;
+    const MAX_WINDOW_MS = 24 * 60 * 60 * 1000;
+    const MAX_FAILS_CAP = 1000;
+    const windowMs = Number.isSafeInteger(body.windowMs) && body.windowMs > 0
+      ? Math.min(body.windowMs, MAX_WINDOW_MS)
+      : DEFAULT_WINDOW_MS;
+    const maxFails = Number.isSafeInteger(body.maxFails) && body.maxFails > 0
+      ? Math.min(body.maxFails, MAX_FAILS_CAP)
+      : DEFAULT_MAX_FAILS;
     const now = this.now();
 
     // Every branch below reads then writes `this.state.storage` at most
@@ -180,7 +186,10 @@ export class AdminLockoutCounter {
 
     if (action === "status") {
       const existing = await this.state.storage.get(STORAGE_KEY);
-      if (!existing || now - existing.windowStart >= windowMs) {
+      const effectiveWindowMs = existing && Number.isSafeInteger(existing.windowMs) && existing.windowMs > 0
+        ? existing.windowMs
+        : windowMs;
+      if (!existing || now - existing.windowStart >= effectiveWindowMs) {
         if (existing) {
           await this.state.storage.deleteAlarm();
           await this.state.storage.deleteAll();

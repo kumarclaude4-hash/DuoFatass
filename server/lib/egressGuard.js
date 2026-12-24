@@ -213,8 +213,17 @@ function classifyIpv6Groups(groups) {
   if ((g0 & 0xfe00) === 0xfc00) return { blocked: true, reason: "IPv6 unique-local (fc00::/7)" };
   if ((g0 & 0xffc0) === 0xfe80) return { blocked: true, reason: "IPv6 link-local (fe80::/10)" };
   if ((g0 & 0xff00) === 0xff00) return { blocked: true, reason: "IPv6 multicast (ff00::/8)" };
+  // IPv4-translated (::ffff:0:a.b.c.d, RFC 2765)
+  if (groups[0] === 0 && groups[1] === 0 && groups[2] === 0 && groups[3] === 0 && groups[4] === 0xffff && groups[5] === 0) {
+    return { blocked: true, reason: "IPv6 IPv4-translated (::ffff:0:0:0/96)" };
+  }
   if (g0 === 0x0064 && g1 === 0xff9b) return { blocked: true, reason: "IPv6 NAT64 (64:ff9b::/96)" };
+  if (g0 === 0x0100 && g1 === 0x0000 && groups[2] === 0 && groups[3] === 0) {
+    return { blocked: true, reason: "IPv6 discard-only (100::/64)" };
+  }
+  if (g0 === 0x2001 && g1 === 0x0000) return { blocked: true, reason: "IPv6 Teredo (2001::/32)" };
   if (g0 === 0x2001 && g1 === 0x0db8) return { blocked: true, reason: "IPv6 documentation (2001:db8::/32)" };
+  if (g0 === 0x2002) return { blocked: true, reason: "IPv6 6to4 (2002::/16)" };
   return { blocked: false, reason: "" };
 }
 
