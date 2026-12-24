@@ -26,13 +26,10 @@ public class NotificationHelper {
         SharedPreferences prefs = ctx.getSharedPreferences("duoshield_prefs", Context.MODE_PRIVATE);
         String myUid  = prefs.getString("my_uid", "");
 
-        // Prefer the chatId from the FCM payload; fall back to the last-used conversation.
-        String convId = (chatId != null && !chatId.isEmpty())
-                ? chatId : prefs.getString("conversation_id", "");
-
-        // Prefer the partner from the FCM payload; fall back to prefs.
-        String partner = (partnerUid != null && !partnerUid.isEmpty())
-                ? partnerUid : prefs.getString("partner_uid", "");
+        // Never fall back to the last-opened conversation in SharedPreferences —
+        // doing so would route taps/replies to an unrelated chat when payload fields are missing.
+        String convId = (chatId != null && !chatId.isEmpty()) ? chatId : "";
+        String partner = (partnerUid != null && !partnerUid.isEmpty()) ? partnerUid : "";
 
         int count = prefs.getInt("badge_count", 0) + 1;
         prefs.edit().putInt("badge_count", count).apply();

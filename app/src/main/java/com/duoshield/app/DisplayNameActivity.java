@@ -23,6 +23,8 @@ import com.duoshield.app.util.SecurePrefs;
 import com.google.android.material.button.MaterialButton;
 import com.google.firebase.auth.FirebaseAuth;
 
+import java.util.Arrays;
+
 import org.signal.libsignal.protocol.IdentityKeyPair;
 
 /**
@@ -112,8 +114,14 @@ public class DisplayNameActivity extends AppCompatActivity {
 
                 String          mnemonic        = SeedPhraseHelper.generateMnemonic();
                 byte[]          seed            = SeedPhraseHelper.mnemonicToSeed(mnemonic);
-                IdentityKeyPair identityKeyPair = SeedPhraseHelper.deriveIdentityKeyPair(seed);
-                String          userId          = SeedPhraseHelper.deriveUserId(seed);
+                IdentityKeyPair identityKeyPair;
+                String          userId;
+                try {
+                    identityKeyPair = SeedPhraseHelper.deriveIdentityKeyPair(seed);
+                    userId          = SeedPhraseHelper.deriveUserId(seed);
+                } finally {
+                    Arrays.fill(seed, (byte) 0);
+                }
 
                 Log.i(TAG, "[1/3] Derivation complete");
 
@@ -189,7 +197,6 @@ public class DisplayNameActivity extends AppCompatActivity {
                 Intent intent = new Intent(this, SeedPhraseDisplayActivity.class);
                 intent.putExtra("mnemonic",       mnemonic);
                 intent.putExtra("display_name",   displayName);
-                intent.putExtra("identity_key",   identityKeyPair.serialize());
                 intent.putExtra("user_id",        userId);
                 runOnUiThread(() -> {
                     startActivity(intent);

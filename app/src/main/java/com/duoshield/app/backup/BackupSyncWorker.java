@@ -47,7 +47,7 @@ public final class BackupSyncWorker extends Worker {
         BackupManager.syncIncremental(getApplicationContext(), result -> {
             Log.d(TAG, "Backup sync complete — written=" + result.written
                     + " failed=" + result.failed + " total=" + result.total);
-            success[0] = result.failed == 0 || result.written > 0;
+            success[0] = result.failed == 0;
             latch.countDown();
         });
 

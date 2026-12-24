@@ -1848,7 +1848,9 @@ public class CallActivity extends AppCompatActivity implements CallSession.UiHoo
                         // Set.add() returns false when the id was already present, so this
                         // is both the "already bannered" check and the record, in one step.
                         if (!seenChatMsgIds.add(dc.getDocument().getId())) continue;
-                        if (InCallChatCrypto.isEncrypted(text)) {
+                        if (!InCallChatCrypto.isEncrypted(text)) {
+                            text = "New encrypted message";
+                        } else {
                             byte[] key = callChatKey;
                             Long tsObj = dc.getDocument().getLong("ts");
                             long ts = tsObj != null ? tsObj : 0L;

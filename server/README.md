@@ -36,15 +36,12 @@ either widens the blast radius of both.
 |---|---|---|---|
 | `ADMIN_TOKEN` | Bearer token for the `/admin` panel and `/admin/api/*` | Panel returns `503`; server still runs and pushes notifications | **Server refuses to boot** (`process.exit(1)`) |
 | `ADMIN_SESSION_SECRET` | Optional independent key material for signed admin-session cookies; final key is also bound to `ADMIN_TOKEN` | Derived from `ADMIN_TOKEN` | Explicit value shorter than 32 UTF-8 bytes refuses startup; generate with `openssl rand -hex 32` |
-| `MEDIA_TOKEN_SECRET` | Signs B2 media capability tokens. Must match the Worker's copy | `/mediaToken` refuses to mint; media upload/download fails | **Not validated** — see below |
+| `MEDIA_TOKEN_SECRET` | Signs B2 media capability tokens. Must match the Worker's copy | `/mediaToken` refuses to mint; media upload/download fails | Treated as unset, with an error logged (`/mediaToken` fails closed) |
 | `LINK_PREVIEW_PROXY_SECRET` | Signs `/linkPreviewImage` proxy URLs | Previews render **without images** — deliberately, so a recipient's IP is never leaked to the linked host (S04-H3) | Treated as unset, with an error logged |
 
-`MEDIA_TOKEN_SECRET` is the one secret in this table with **no entropy gate**: as
-of 2026-08-10 `index.js` only warns when it is *absent* and never inspects its
-strength, so a weak value is accepted silently and yields forgeable media tokens.
-That is a known gap, not a documented safeguard — do not read this table as
-promising validation that the code does not perform. Set it from
-`openssl rand -hex 32` and keep the server's and Worker's copies identical.
+Set `MEDIA_TOKEN_SECRET` from `openssl rand -hex 32` and keep the server's and
+Worker's copies identical; values failing the startup entropy check are rejected
+fail-closed so `/mediaToken` refuses to mint forgeable tokens.
 
 `ADMIN_TOKEN` is validated for entropy **at startup**, not per request: startup
 is the only moment a weak token is still a fixable deployment error rather than

@@ -376,12 +376,16 @@ public final class PinKeyGate {
             boolean ok = Arrays.equals(check, dbKey);
             Arrays.fill(check, (byte) 0);
             if (!ok) {
-                sp.edit().remove(KEY_WRAPPED_DL).commit();
-                deleteAlias(ALIAS_DEVICELOCK);
+                if (sp.edit().remove(KEY_WRAPPED_DL).commit()) {
+                    deleteAlias(ALIAS_DEVICELOCK);
+                }
                 throw new GateUnavailableException(
                         "Device-lock wrap failed verification; reverted to the default tier.");
             }
-            sp.edit().remove(KEY_WRAPPED).commit();
+            if (!sp.edit().remove(KEY_WRAPPED).commit()) {
+                throw new GateUnavailableException(
+                        "Failed to remove previous key wrap before deleting Keystore alias.");
+            }
             deleteAlias(ALIAS);
             Log.i(TAG, "Device-lock tier enabled — attempts now counted by secure hardware.");
         } catch (GateUnavailableException | WrongPinException e) {
@@ -411,7 +415,10 @@ public final class PinKeyGate {
         try {
             deleteAlias(ALIAS);
             enroll(appCtx, pin, dbKey);          // writes + verifies KEY_WRAPPED
-            SecurePrefs.get(appCtx).edit().remove(KEY_WRAPPED_DL).commit();
+            if (!SecurePrefs.get(appCtx).edit().remove(KEY_WRAPPED_DL).commit()) {
+                throw new GateUnavailableException(
+                        "Failed to remove device-lock key wrap before deleting Keystore alias.");
+            }
             deleteAlias(ALIAS_DEVICELOCK);
             Log.i(TAG, "Device-lock tier disabled — reverted to the default PIN-derived tier.");
         } finally {

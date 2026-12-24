@@ -590,13 +590,26 @@ setInterval(() => {
 //   worker: npx wrangler secret put MEDIA_TOKEN_SECRET
 // This value must NEVER be compiled into the Android app — that is precisely the
 // weakness it replaces.
-const MEDIA_TOKEN_SECRET = process.env.MEDIA_TOKEN_SECRET || "";
-if (!MEDIA_TOKEN_SECRET) {
-  console.warn(
-    "MEDIA_TOKEN_SECRET is not set — /mediaToken will refuse to mint tokens and " +
-    "media upload/download will fail. Set it here and in the Worker."
-  );
-}
+const MEDIA_TOKEN_SECRET = (() => {
+  const raw = process.env.MEDIA_TOKEN_SECRET || "";
+  if (!raw) {
+    console.warn(
+      "MEDIA_TOKEN_SECRET is not set — /mediaToken will refuse to mint tokens and " +
+      "media upload/download will fail. Set it here and in the Worker."
+    );
+    return "";
+  }
+  const verdict = adminSecret.evaluateSecretStrength("MEDIA_TOKEN_SECRET", raw);
+  if (!verdict.ok) {
+    console.error(
+      `MEDIA_TOKEN_SECRET rejected (${verdict.reason}). /mediaToken is DISABLED ` +
+      `until this is fixed — a guessable signing key yields forgeable media tokens. ` +
+      `${verdict.remedy}`
+    );
+    return "";
+  }
+  return raw;
+})();
 
 // Short TTL: long enough to cover a slow upload on a poor connection, short
 // enough that a token captured from logs or a proxy is quickly worthless.

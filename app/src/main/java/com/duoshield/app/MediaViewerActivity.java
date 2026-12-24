@@ -30,7 +30,7 @@ import java.io.FileInputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
-import java.util.concurrent.Executors;
+import com.duoshield.app.util.SharedExecutors;
 
 public class MediaViewerActivity extends BaseActivity {
 
@@ -420,7 +420,7 @@ public class MediaViewerActivity extends BaseActivity {
 
         File ready = playbackFile;
         if (ready != null && ready.exists() && ready.length() > 0) {
-            Executors.newSingleThreadExecutor().execute(() -> writeVideoToGallery(ready, false));
+            SharedExecutors.executeIo(this, () -> writeVideoToGallery(ready, false));
             return;
         }
 
@@ -438,8 +438,8 @@ public class MediaViewerActivity extends BaseActivity {
         B2StorageHelper.loadMediaToFile(this, mediaRef, mediaKey, scratch, chunked,
                 new B2StorageHelper.FileCallback() {
                     @Override public void onReady(File plainFile) {
-                        Executors.newSingleThreadExecutor()
-                                .execute(() -> writeVideoToGallery(plainFile, true));
+                        SharedExecutors.executeIo(MediaViewerActivity.this,
+                                () -> writeVideoToGallery(plainFile, true));
                     }
                     @Override public void onError(Exception e) {
                         //noinspection ResultOfMethodCallIgnored

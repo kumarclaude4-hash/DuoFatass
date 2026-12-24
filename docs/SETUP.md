@@ -23,12 +23,9 @@ echo "sdk.dir=$ANDROID_SDK_ROOT" > local.properties
 
 # 2. Create stub google-services.json (uses template — no Firebase calls will work)
 cp app/google-services.json.template app/google-services.json
-
-# 3. Create stub service-account.json
-mkdir -p app/src/main/assets
-echo '{"type":"service_account","project_id":"duoshield-8caf1"}' \
-  > app/src/main/assets/service-account.json
 ```
+
+> **Note:** Never place a Firebase service-account JSON inside `app/src/main/assets/` — CI rejects any service-account credential bundled in the APK. Server-side Firebase Admin access lives exclusively in `/server`.
 
 ### Build commands
 
@@ -53,13 +50,11 @@ Set these as environment variables (or in `local.properties`) before running `bu
 | Variable | Source |
 |---|---|
 | `GOOGLE_SERVICES_JSON` | Firebase Console → Project Settings → google-services.json |
-| `GOOGLE_APPLICATION_CREDENTIALS_JSON` | Google Cloud → IAM → Service Account JSON |
 | `KEYSTORE_BASE64` | `base64 app/duoshield-release.keystore` |
 | `KEYSTORE_PASSWORD` | Keystore password |
 | `KEY_ALIAS` | `duoshield` |
 | `KEY_PASSWORD` | Key password |
 | `WORKER_URL` | Cloudflare Worker URL |
-| `WORKER_SECRET` | Shared auth token |
 
 ---
 
@@ -109,7 +104,9 @@ npx wrangler deploy
 ```bash
 npx wrangler secret put B2_ACCESS_KEY_ID       # Backblaze key ID
 npx wrangler secret put B2_SECRET_ACCESS_KEY   # Backblaze application key
-npx wrangler secret put WORKER_SECRET          # shared auth token (must match BuildConfig.WORKER_SECRET)
+npx wrangler secret put MEDIA_TOKEN_SECRET     # HMAC signing secret (must match Render server's MEDIA_TOKEN_SECRET)
+npx wrangler secret put STATS_SECRET           # Admin stats endpoint bearer secret
+npx wrangler secret put ADMIN_LOCKOUT_SECRET   # Admin lockout endpoint bearer secret
 ```
 
 ### Storage tiers
@@ -148,9 +145,9 @@ firebase emulators:exec --only firestore --project duoshield-test "npm test"
 
 | Workflow | Trigger | Does |
 |---|---|---|
-| `ci.yml` | push / PR to `main` | Lint + debug APK |
-| `release.yml` | push to `main` | Signed release APK → GitHub Release |
-| `firestore-rules-test.yml` | changes to `firestore.rules` or `firestore-tests/` | Emulator-based rules tests |
-| `firestore.yml` | push to `main` | Deploy rules + indexes |
+| `ci.yml` | push / PR to `main` | Build, unit tests, lint, privacy/security checks, server & worker tests |
+| `release.yml` | version tags (`v*`) / `workflow_dispatch` | Signed release APK → GitHub Release |
+| `firestore-rules-test.yml` | push / PR to `main` (changes to `firestore.rules` or `firestore-tests/`) | Emulator-based Firestore rules tests |
+| `security.yml` | push / PR to `main` / weekly schedule | Static security & secret scanning |
 
 Lint reports and APKs are uploaded as GitHub Actions artifacts (14-day retention).
