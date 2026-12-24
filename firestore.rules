@@ -81,6 +81,7 @@ service cloud.firestore {
                     && request.resource.data.keys().hasOnly(
                          ['fcmToken', 'platform', 'createdAt', 'updatedAt'])
                     && request.resource.data.fcmToken is string
+                    && request.resource.data.fcmToken.size() > 0
                     && request.resource.data.fcmToken.size() <= 4096
                     && (!('platform' in request.resource.data)
                         || request.resource.data.platform is string);
@@ -203,7 +204,11 @@ service cloud.firestore {
                       && request.resource.data.isEncrypted == resource.data.isEncrypted
                       && (!('path' in request.resource.data.diff(resource.data).affectedKeys())
                           || (request.resource.data.path == null
-                              && request.resource.data.mediaExpired == true))
+                              && request.resource.data.mediaExpired == true
+                              && (resource.data.sender == request.auth.uid
+                                  || (resource.data.expiresAt is number
+                                      && resource.data.expiresAt > 0
+                                      && resource.data.expiresAt < request.time.toMillis()))))
                       && (
                         (resource.data.sender == request.auth.uid
                          && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
@@ -221,7 +226,9 @@ service cloud.firestore {
                               'reactions', 'reaction', 'path', 'mediaExpired'
                             ])
                          && (!('status' in request.resource.data.diff(resource.data).affectedKeys())
-                             || request.resource.data.status in ['delivered', 'read']))
+                             || (request.resource.data.status in ['delivered', 'read']
+                                 && (resource.data.status != 'read'
+                                     || request.resource.data.status == 'read'))))
                       );
         // delete: only the original sender may delete their own message, OR either
         // participant may delete a message whose immutable expiresAt deadline has
@@ -429,22 +436,31 @@ service cloud.firestore {
                     && (request.auth.uid == resource.data.callerId
                         || request.auth.uid == resource.data.calleeId);
 
-      // ICE candidates restricted to non-locked call participants only.
+      // ICE candidates restricted to non-locked call participants only;
+      // only the owning side may create/update its own candidates (both may read/delete).
       match /callerCandidates/{candId} {
-        allow read, write: if request.auth != null
-                           && accountNotLocked(request.auth.uid)
-                           && (request.auth.uid ==
-                                 get(/databases/$(database)/documents/calls/$(callId)).data.callerId
-                               || request.auth.uid ==
-                                 get(/databases/$(database)/documents/calls/$(callId)).data.calleeId);
+        allow read, delete: if request.auth != null
+                            && accountNotLocked(request.auth.uid)
+                            && (request.auth.uid ==
+                                  get(/databases/$(database)/documents/calls/$(callId)).data.callerId
+                                || request.auth.uid ==
+                                  get(/databases/$(database)/documents/calls/$(callId)).data.calleeId);
+        allow create, update: if request.auth != null
+                              && accountNotLocked(request.auth.uid)
+                              && request.auth.uid ==
+                                   get(/databases/$(database)/documents/calls/$(callId)).data.callerId;
       }
       match /calleeCandidates/{candId} {
-        allow read, write: if request.auth != null
-                           && accountNotLocked(request.auth.uid)
-                           && (request.auth.uid ==
-                                 get(/databases/$(database)/documents/calls/$(callId)).data.callerId
-                               || request.auth.uid ==
-                                 get(/databases/$(database)/documents/calls/$(callId)).data.calleeId);
+        allow read, delete: if request.auth != null
+                            && accountNotLocked(request.auth.uid)
+                            && (request.auth.uid ==
+                                  get(/databases/$(database)/documents/calls/$(callId)).data.callerId
+                                || request.auth.uid ==
+                                  get(/databases/$(database)/documents/calls/$(callId)).data.calleeId);
+        allow create, update: if request.auth != null
+                              && accountNotLocked(request.auth.uid)
+                              && request.auth.uid ==
+                                   get(/databases/$(database)/documents/calls/$(callId)).data.calleeId;
       }
 
       // Ephemeral in-call chat messages (InCallChatActivity).
@@ -519,10 +535,16 @@ service cloud.firestore {
     // token-minting server. A client can only complete an existing legacy record
     // for its own deterministic Firebase UID; it cannot retarget another account.
     match /identities/{userId} {
-      allow read: if request.auth != null;
+      allow read: if request.auth != null
+                  && accountNotLocked(request.auth.uid);
       allow create: if request.auth != null
+                    && accountNotLocked(request.auth.uid)
                     && request.auth.uid == userId
-                    && request.resource.data.uid == userId;
+                    && request.resource.data.uid == userId
+                    && request.resource.data.keys().hasOnly(['uid', 'identityPubKeyHash'])
+                    && (!('identityPubKeyHash' in request.resource.data)
+                        || (request.resource.data.identityPubKeyHash is string
+                            && request.resource.data.identityPubKeyHash.size() <= 128));
       // S01-M2: `uid`/`identityPubKeyHash` were pinned (good — the anti-takeover
       // continuity check) but nothing constrained any OTHER field the owner could add.
       // identities/{userId} is world-readable (line above, the contact-lookup oracle),
@@ -534,11 +556,15 @@ service cloud.firestore {
       // client-issued update is exactly these two, and no client update ever legitimately
       // introduces a new key.
       allow update: if request.auth != null
+                    && accountNotLocked(request.auth.uid)
                     && request.auth.uid == userId
                     && resource.data.uid == userId
                     && request.resource.data.uid == userId
-                    && request.resource.data.identityPubKeyHash
-                       == resource.data.identityPubKeyHash
+                    && ((!('identityPubKeyHash' in resource.data)
+                         && !('identityPubKeyHash' in request.resource.data))
+                        || ('identityPubKeyHash' in resource.data
+                            && request.resource.data.identityPubKeyHash
+                               == resource.data.identityPubKeyHash))
                     && request.resource.data.keys().hasOnly(['uid', 'identityPubKeyHash']);
       allow delete: if false;
     }
@@ -662,6 +688,9 @@ service cloud.firestore {
       // eligibility gate exists to keep unanswerable.
       allow create: if request.auth != null && request.auth.uid == accountId
                     && request.resource.data.locked == true
+                    && request.resource.data.keys().hasOnly(['locked', 'lockedAt'])
+                    && (!('lockedAt' in request.resource.data)
+                        || request.resource.data.lockedAt is timestamp)
                     && exists(/databases/$(database)/documents/duressEligibility/$(accountId))
                     && get(/databases/$(database)/documents/duressEligibility/$(accountId)).data.eligible == true;
 
@@ -716,6 +745,7 @@ service cloud.firestore {
     // on server-side/quota controls (rules alone cannot rate-limit document count).
     match /backup_logs/{logId} {
       allow create: if request.auth != null
+                    && accountNotLocked(request.auth.uid)
                     && request.resource.data.uid == request.auth.uid
                     && request.resource.data.keys().hasOnly(['uid', 'event', 'ts', 'count', 'error'])
                     && request.resource.data.event is string

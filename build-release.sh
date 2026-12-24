@@ -23,17 +23,16 @@ if [ -f app/src/main/assets/service-account.json ]; then
 fi
 echo "no admin service-account.json packaged (S08-C1) OK"
 
-# Decode keystore from secret
-python3 -c "import os,base64; open('/tmp/duoshield-release.jks','wb').write(base64.b64decode(os.environ['KEYSTORE_BASE64']))"
+# Decode keystore into app/duoshield-release.keystore (read by app/build.gradle via env vars,
+# avoiding passing secrets on the Gradle CLI) and always delete it on exit.
+trap 'rm -f app/duoshield-release.keystore' EXIT
+umask 077
+python3 -c "import os,base64; open('app/duoshield-release.keystore','wb').write(base64.b64decode(os.environ['KEYSTORE_BASE64']))"
 echo "Keystore decoded OK"
 
-# Build signed release APK
-ANDROID_HOME=/home/runner/android-sdk ./gradlew :app:assembleRelease --no-daemon \
-  -Pandroid.injected.signing.store.file=/tmp/duoshield-release.jks \
-  -Pandroid.injected.signing.store.password="$KEYSTORE_PASSWORD" \
-  -Pandroid.injected.signing.key.alias="$KEY_ALIAS" \
-  -Pandroid.injected.signing.key.password="$KEY_PASSWORD" \
-  2>&1
+# Build signed release APKs (app/build.gradle reads KEYSTORE_PASSWORD, KEY_ALIAS, KEY_PASSWORD from env)
+ANDROID_HOME="${ANDROID_HOME:-/home/runner/android-sdk}" ./gradlew :app:assembleRelease --no-daemon 2>&1
 
 echo ""
-echo "✅ Signed APK ready at: app/build/outputs/apk/release/app-release.apk"
+echo "✅ Signed APKs ready in: app/build/outputs/apk/release/"
+ls -lh app/build/outputs/apk/release/*.apk 2>/dev/null || true

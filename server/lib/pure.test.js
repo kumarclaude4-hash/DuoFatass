@@ -707,3 +707,14 @@ test("decideRotationAcknowledgement: success response reproduces the endpoint's 
   assert.equal("reason" in d, true);
   assert.equal(d.reason, undefined);
 });
+
+test('getCookie returns empty string on malformed percent-encoding instead of throwing URIError', () => {
+  assert.equal(pure.getCookie('duoshield_admin_session=%E0%A4%A', 'duoshield_admin_session'), '');
+});
+
+test('normalizeIpForRateLimit canonicalizes IPv6 uppercase and leading zeros in /64 prefix', () => {
+  const a = pure.normalizeIpForRateLimit('2001:0DB8:0001:0002::1');
+  const b = pure.normalizeIpForRateLimit('2001:db8:1:2::9999');
+  assert.equal(a, '2001:db8:1:2');
+  assert.equal(a, b);
+});

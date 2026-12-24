@@ -4,8 +4,8 @@
 
 | Version | Supported |
 |---------|-----------|
-| 1.3.x   | ✅ Active |
-| < 1.3   | ❌ End of life |
+| 1.6.x   | ✅ Active |
+| < 1.6   | ❌ End of life |
 
 ## Reporting a vulnerability
 
@@ -46,11 +46,11 @@ If the issue is confirmed, a patch will be released as soon as possible. Credit 
 
 ### Firestore security rules
 
-- All reads and writes are gated on `request.auth.uid == userId`.
+- Private user collections are gated on `request.auth.uid == userId` and `accountNotLocked(request.auth.uid)`; public contact-discovery profiles (`users/{uid}`, `identities/{userId}`) are readable by authenticated, non-locked users with strict schema allow-lists.
 - Users can only read messages in conversations they participate in (`participants` array membership check).
-- Firestore rules are tested with the Firebase emulator suite on every change (see `.github/workflows/firestore.yml`).
+- Firestore rules are tested with the Firebase emulator suite on every change (see `.github/workflows/firestore-rules-test.yml`).
 
 ### Known limitations / deferred hardening
 
-- Android activities apply `FLAG_SECURE` by default to block screenshots, screen recording, and recents thumbnails. The Security & Privacy setting is an explicit opt-in that persists the user's choice; a fresh install defaults to protection. Verify behavior on supported devices before release.
+- Screenshots and screen recording are temporarily allowed globally across Android activities until app finalization (PR #296); `FLAG_SECURE` enforcement will be re-evaluated before final production sign-off.
 - Cloud Functions are not used for key operations; all sensitive logic is on-device.

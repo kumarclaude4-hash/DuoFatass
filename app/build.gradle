@@ -44,10 +44,12 @@ android {
         // build scan or cached Gradle log even while unused. The safest place
         // for a secret the client does not need is nowhere near the client
         // build, so the lookup itself is gone, not just its output.
-        def b2Bucket  = (localProps.getProperty('b2.bucket',          '') ?: '').trim()
-        def b2Region  = (localProps.getProperty('b2.region',          '') ?: '').trim()
-        if (b2Bucket.isEmpty())  b2Bucket  = (System.getenv('B2_BUCKET')          ?: 'yyush-duoshield').trim()
-        if (b2Region.isEmpty())  b2Region  = (System.getenv('B2_REGION')          ?: 'eu-central-003').trim()
+        def b2Bucket  = (System.getenv('B2_BUCKET') ?: '').trim()
+        def b2Region  = (System.getenv('B2_REGION') ?: '').trim()
+        if (b2Bucket.isEmpty())  b2Bucket  = (localProps.getProperty('b2.bucket', '') ?: '').trim()
+        if (b2Region.isEmpty())  b2Region  = (localProps.getProperty('b2.region', '') ?: '').trim()
+        if (b2Bucket.isEmpty())  b2Bucket  = 'duoshield-cold'
+        if (b2Region.isEmpty())  b2Region  = 'eu-central-003'
         def b2Endpoint = "https://s3.${b2Region}.backblazeb2.com"
         // F9 fix: B2 credentials removed from APK — server generates presigned
         // URLs instead.  Fields kept as empty strings for compile compatibility;
@@ -118,7 +120,7 @@ android {
             if (ksFile.exists() && ksPwd != null) {
                 storeFile     ksFile
                 storePassword ksPwd.trim()
-                keyAlias      kAlias != null ? kAlias.trim().toLowerCase() : ''
+                keyAlias      kAlias != null ? kAlias.trim() : ''
                 keyPassword   kPwd   != null ? kPwd.trim()   : ''
             }
         }
@@ -204,7 +206,7 @@ android {
     }
 
     lint {
-        abortOnError false
+        abortOnError true
         checkDependencies false
     }
 

@@ -339,6 +339,7 @@ public class AddContactActivity extends BaseActivity {
             try {
                 String decoded = decodeQrFromUri(imageUri);
                 runOnUiThread(() -> {
+                    if (isFinishing() || isDestroyed()) return;
                     showLoading(false);
                     setInputsEnabled(true);
                     if (decoded == null || decoded.isEmpty()) {
@@ -355,6 +356,7 @@ public class AddContactActivity extends BaseActivity {
                 });
             } catch (Exception e) {
                 runOnUiThread(() -> {
+                    if (isFinishing() || isDestroyed()) return;
                     showLoading(false);
                     setInputsEnabled(true);
                     Toast.makeText(this, "Could not read QR from image. Try a clearer photo.",
@@ -364,12 +366,26 @@ public class AddContactActivity extends BaseActivity {
         }, "qr-gallery-decode").start();
     }
 
-    /** Decodes a QR code from a gallery image URI using ZXing. */
+    /** Decodes a QR code from a gallery image URI using ZXing (bounded downsample). */
     private String decodeQrFromUri(Uri uri) throws Exception {
-        InputStream is = getContentResolver().openInputStream(uri);
-        if (is == null) throw new Exception("Cannot open image");
-        Bitmap bitmap = BitmapFactory.decodeStream(is);
-        is.close();
+        BitmapFactory.Options bounds = new BitmapFactory.Options();
+        bounds.inJustDecodeBounds = true;
+        try (InputStream isBounds = getContentResolver().openInputStream(uri)) {
+            if (isBounds == null) throw new Exception("Cannot open image");
+            BitmapFactory.decodeStream(isBounds, null, bounds);
+        }
+        int sampleSize = 1;
+        int maxDim = Math.max(bounds.outWidth, bounds.outHeight);
+        while (maxDim / sampleSize > 2048) {
+            sampleSize *= 2;
+        }
+        BitmapFactory.Options opts = new BitmapFactory.Options();
+        opts.inSampleSize = sampleSize;
+        Bitmap bitmap;
+        try (InputStream is = getContentResolver().openInputStream(uri)) {
+            if (is == null) throw new Exception("Cannot open image");
+            bitmap = BitmapFactory.decodeStream(is, null, opts);
+        }
         if (bitmap == null) throw new Exception("Cannot decode image");
 
         int   width  = bitmap.getWidth();

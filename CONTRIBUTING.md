@@ -19,8 +19,8 @@ Thank you for taking the time to contribute. This document covers how to set up 
 ### 1. Clone and set up
 
 ```bash
-git clone https://github.com/kumarclaude4-hash/DuoFat.git
-cd DuoFat
+git clone https://github.com/kumarclaude4-hash/DuoFatass.git
+cd DuoFatass
 
 # Write local SDK path
 echo "sdk.dir=$ANDROID_SDK_ROOT" > local.properties
@@ -28,10 +28,8 @@ echo "sdk.dir=$ANDROID_SDK_ROOT" > local.properties
 # Write a stub google-services.json for local builds
 cp app/google-services.json.template app/google-services.json
 
-# Write a stub service-account.json
-mkdir -p app/src/main/assets
-echo '{"type":"service_account","project_id":"duoshield-8caf1"}' \
-  > app/src/main/assets/service-account.json
+# NOTE: Never create app/src/main/assets/service-account.json — admin credentials
+# must never be packaged into the APK (enforced by CI and build scripts).
 ```
 
 ### 2. Compile check

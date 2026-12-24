@@ -405,19 +405,26 @@ public class ForcedDuressRotationActivity extends AppCompatActivity {
             os.write(body.getBytes("UTF-8"));
         }
 
-        int code = conn.getResponseCode();
-        String response = "";
-        java.io.InputStream responseStream = code >= 200 && code < 300
-                ? conn.getInputStream() : conn.getErrorStream();
-        if (responseStream != null) {
-            try (java.io.BufferedReader reader = new java.io.BufferedReader(
-                    new java.io.InputStreamReader(responseStream, "UTF-8"))) {
-                String line;
-                while ((line = reader.readLine()) != null) response += line;
+        int code;
+        try {
+            code = conn.getResponseCode();
+            java.io.InputStream responseStream = code >= 200 && code < 300
+                    ? conn.getInputStream() : conn.getErrorStream();
+            if (responseStream != null) {
+                try (java.io.BufferedReader reader = new java.io.BufferedReader(
+                        new java.io.InputStreamReader(responseStream, "UTF-8"))) {
+                    char[] cbuf = new char[1024];
+                    int total = 0;
+                    int r;
+                    while ((r = reader.read(cbuf)) != -1 && total < 16_384) {
+                        total += r;
+                    }
+                }
             }
+        } finally {
+            conn.disconnect();
         }
         android.util.Log.d("ForcedDuressRotation", "acknowledgeRotation server response: HTTP " + code);
-        conn.disconnect();
         if (code < 200 || code >= 300) {
             // 403 from THIS endpoint is unambiguous: the token-UID-mismatch branch
             // (also a 403) can never fire here because userId is always
@@ -428,10 +435,9 @@ public class ForcedDuressRotationActivity extends AppCompatActivity {
             // exists) stays a plain IOException so the retry panel's existing
             // "check your connection" copy is unchanged for those.
             if (code == 403) {
-                throw new RotationDeniedException(
-                        "Rotation acknowledgement refused (HTTP 403): " + response);
+                throw new RotationDeniedException("Rotation acknowledgement refused (HTTP 403)");
             }
-            throw new java.io.IOException("Rotation acknowledgement failed (HTTP " + code + "): " + response);
+            throw new java.io.IOException("Rotation acknowledgement failed (HTTP " + code + ")");
         }
     }
 

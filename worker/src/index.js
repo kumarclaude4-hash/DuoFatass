@@ -264,18 +264,11 @@ async function isStatsAuthorized(request, env) {
   // recover the secret byte-by-byte. JS string === short-circuits on the first
   // differing character, leaking secret length and content via response time.
   const enc = new TextEncoder();
-  const a = enc.encode(supplied);
-  const b = enc.encode(expected);
-  // Lengths must be equal first; if they differ we still do a dummy comparison
-  // on identically-sized buffers to avoid leaking the expected length.
-  if (a.byteLength !== b.byteLength) {
-    // Compare against itself so the timing is the same regardless of the
-    // supplied length — no short-circuit possible.
-    await crypto.subtle.digest('SHA-256', a); // consume time
-    return false;
-  }
-  const match = await crypto.subtle.timingSafeEqual(a, b);
-  return match;
+  const [ha, hb] = await Promise.all([
+    crypto.subtle.digest('SHA-256', enc.encode(supplied)),
+    crypto.subtle.digest('SHA-256', enc.encode(expected)),
+  ]);
+  return crypto.subtle.timingSafeEqual(ha, hb);
 }
 
 // ─── /adminLockout authentication ───────────────────────────────────────────
@@ -297,13 +290,11 @@ async function isAdminLockoutAuthorized(request, env) {
   const supplied = request.headers.get('Authorization') ?? '';
   const expected = `Bearer ${env.ADMIN_LOCKOUT_SECRET}`;
   const enc = new TextEncoder();
-  const a = enc.encode(supplied);
-  const b = enc.encode(expected);
-  if (a.byteLength !== b.byteLength) {
-    await crypto.subtle.digest('SHA-256', a); // consume time, no short-circuit on length
-    return false;
-  }
-  return crypto.subtle.timingSafeEqual(a, b);
+  const [ha, hb] = await Promise.all([
+    crypto.subtle.digest('SHA-256', enc.encode(supplied)),
+    crypto.subtle.digest('SHA-256', enc.encode(expected)),
+  ]);
+  return crypto.subtle.timingSafeEqual(ha, hb);
 }
 
 // ─── Scoped capability tokens (SEC-A01) ───────────────────────────────────────
@@ -390,8 +381,11 @@ async function verifyMediaToken(request, env, key) {
     return { ok: false, status: 403, error: 'Token not valid for this operation' };
   }
 
-  const expiresAt = safeInt(expRaw, 0);
-  if (expiresAt <= 0 || Date.now() > expiresAt) {
+  if (!/^\d+$/.test(expRaw)) {
+    return { ok: false, status: 401, error: 'Malformed capability token' };
+  }
+  const expiresAt = Number(expRaw);
+  if (!Number.isSafeInteger(expiresAt) || expiresAt <= 0 || Date.now() > expiresAt) {
     return { ok: false, status: 401, error: 'Capability token expired' };
   }
 
@@ -734,7 +728,7 @@ export default {
       if (!await isStatsAuthorized(request, env)) {
         return new Response(JSON.stringify({ error: 'Unauthorized' }), {
           status:  401,
-          headers: { 'Content-Type': 'application/json', ...cors },
+          headers: { 'Content-Type': 'application/json', ...cors, ...SECURITY_HEADERS },
         });
       }
       const [r2Raw, b2Raw, reqRaw] = await Promise.all([
@@ -820,7 +814,7 @@ export default {
       const text = await doResponse.text();
       return new Response(text, {
         status: doResponse.status,
-        headers: { 'Content-Type': 'application/json', ...cors },
+        headers: { 'Content-Type': 'application/json', ...cors, ...SECURITY_HEADERS },
       });
     }
 
@@ -914,6 +908,10 @@ export default {
       // `oldSize` is 0 for a brand-new key (no existing object — nothing to
       // subtract, matching the pre-fix behavior for first uploads exactly).
       const oldSize = existing?.size ?? 0;
+      // Legacy objects uploaded before `uploader` metadata was recorded were never
+      // charged to `cap.holder`'s per-user counter. Only credit back `oldSize` to
+      // `cap.holder` when the existing object is explicitly attributed to them.
+      const oldUserSize = (existingUploader && existingUploader === cap.holder) ? oldSize : 0;
 
       // Optimistic pre-check using the client-supplied Content-Length.
       // A spoofed or absent header is caught after the upload via R2 HEAD —
@@ -940,7 +938,7 @@ export default {
       // exhaust the entire 9 GB global cap and stop uploads platform-wide
       // for weeks (objects only leave R2 via the 30-day tiering cron).
       const userBytes = await getUserBytes(env, cap.holder);
-      const projectedUserBytes = userBytes - oldSize + declaredBytes;
+      const projectedUserBytes = userBytes - oldUserSize + declaredBytes;
       if (projectedUserBytes > maxUserBytes(env)) {
         return respond({
           error:            'Upload rejected — per-user storage quota reached.',
@@ -997,7 +995,21 @@ export default {
 
       // Post-upload size guard: catches missing or lying Content-Length headers.
       if (actualBytes > maxFileSize(env)) {
-        await env.HOT_BUCKET.delete(key).catch(() => {});
+        let deleted = false;
+        try {
+          await env.HOT_BUCKET.delete(key);
+          deleted = true;
+        } catch (err) {
+          console.error('R2 rollback delete failed after 413:', err?.message || 'unknown error');
+        }
+        const r2Delta = deleted ? -oldSize : (actualBytes - oldSize);
+        const userDelta = deleted ? -oldUserSize : (actualBytes - oldUserSize);
+        if (r2Delta !== 0) {
+          ctx.waitUntil(adjustR2(env, r2Delta));
+        }
+        if (userDelta !== 0) {
+          ctx.waitUntil(adjustUserBytes(env, cap.holder, userDelta));
+        }
         return respond({
           error: `Upload rejected — actual size (${actualBytes} B) exceeds the ${maxFileSize(env) / 1_048_576} MB limit`,
         }, 413);
@@ -1017,9 +1029,23 @@ export default {
       // same-holder overwrite is re-verified against the same "new minus
       // old" arithmetic, not the object's full new size on top of the old.
       const r2AfterUpload = (await getR2Bytes(env)) - oldSize + actualBytes;
-      const userAfterUpload = (await getUserBytes(env, cap.holder)) - oldSize + actualBytes;
+      const userAfterUpload = (await getUserBytes(env, cap.holder)) - oldUserSize + actualBytes;
       if (r2AfterUpload > MAX_R2_BYTES || userAfterUpload > maxUserBytes(env)) {
-        await env.HOT_BUCKET.delete(key).catch(() => {});
+        let deleted = false;
+        try {
+          await env.HOT_BUCKET.delete(key);
+          deleted = true;
+        } catch (err) {
+          console.error('R2 rollback delete failed after 507:', err?.message || 'unknown error');
+        }
+        const r2Delta = deleted ? -oldSize : (actualBytes - oldSize);
+        const userDelta = deleted ? -oldUserSize : (actualBytes - oldUserSize);
+        if (r2Delta !== 0) {
+          ctx.waitUntil(adjustR2(env, r2Delta));
+        }
+        if (userDelta !== 0) {
+          ctx.waitUntil(adjustUserBytes(env, cap.holder, userDelta));
+        }
         return respond({
           error: 'Upload rejected — actual size exceeds the available storage quota (Content-Length was missing or understated).',
           bytes: actualBytes,
@@ -1048,9 +1074,10 @@ export default {
       // configured here — so a same-holder overwrite that gets rejected
       // loses the old content as a side effect of the destructive write,
       // not of this accounting fix.
-      const deltaBytes = actualBytes - oldSize;
-      ctx.waitUntil(adjustR2(env, deltaBytes));
-      ctx.waitUntil(adjustUserBytes(env, cap.holder, deltaBytes));
+      const r2DeltaBytes = actualBytes - oldSize;
+      const userDeltaBytes = actualBytes - oldUserSize;
+      ctx.waitUntil(adjustR2(env, r2DeltaBytes));
+      ctx.waitUntil(adjustUserBytes(env, cap.holder, userDeltaBytes));
 
       return respond({ status: 'stored', key, tier: 'hot', bytes: actualBytes });
     }
@@ -1228,7 +1255,12 @@ export default {
 
         // File is in R2 — delete it and adjust the R2 counter.
         const r2Size = r2Head.size ?? 0;
-        await env.HOT_BUCKET.delete(key).catch(() => {});
+        try {
+          await env.HOT_BUCKET.delete(key);
+        } catch (err) {
+          console.error('R2 delete failed:', err?.message || 'unknown error');
+          return respond({ error: 'R2 delete failed' }, 502);
+        }
         if (r2Size > 0) ctx.waitUntil(adjustR2(env, -r2Size));
         // S03-H3: credit the per-user quota back to whichever holder
         // uploaded the object (recorded at PUT time) — now guaranteed by the

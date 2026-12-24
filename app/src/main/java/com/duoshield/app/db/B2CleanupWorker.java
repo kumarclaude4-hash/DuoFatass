@@ -112,6 +112,7 @@ public class B2CleanupWorker extends Worker {
         OneTimeWorkRequest req = new OneTimeWorkRequest.Builder(B2CleanupWorker.class)
                 .setInitialDelay(24, TimeUnit.HOURS)
                 .setInputData(data)
+                .addTag("b2_cleanup")
                 .addTag("b2_cleanup_" + messageId)
                 .build();
 

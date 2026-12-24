@@ -96,7 +96,13 @@ function getCookie(reqOrHeader, name) {
     const separator = part.indexOf("=");
     if (separator < 0) continue;
     const key = part.slice(0, separator).trim();
-    if (key === name) return decodeURIComponent(part.slice(separator + 1).trim());
+    if (key === name) {
+      try {
+        return decodeURIComponent(part.slice(separator + 1).trim());
+      } catch {
+        return "";
+      }
+    }
   }
   return "";
 }
@@ -350,7 +356,12 @@ function normalizeIpForRateLimit(ip) {
     if (groups.length !== 8) return ip; // malformed — not a full address
   }
 
-  return groups.slice(0, 4).join(":");
+  const prefix = groups.slice(0, 4);
+  for (let i = 0; i < 4; i++) {
+    if (!/^[0-9a-fA-F]{1,4}$/.test(prefix[i])) return ip;
+    prefix[i] = parseInt(prefix[i], 16).toString(16);
+  }
+  return prefix.join(":");
 }
 
 // ── Backblaze B2 SigV4 presign helpers removed (S03-L3 / S04-I2) ──────────────

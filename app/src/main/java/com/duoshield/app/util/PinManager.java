@@ -466,6 +466,31 @@ public class PinManager {
         return false;
     }
 
+    /**
+     * Returns true if any lock PIN is configured — the current user's account PIN,
+     * a device-level gate PIN, or (when FirebaseAuth.getCurrentUser() is transiently
+     * null) any persisted account PIN hash in SecurePrefs. Used by BaseActivity,
+     * AppLockManager, and LockScreenActivity so account-PIN-only installs still fail
+     * closed during transient Firebase auth loss.
+     */
+    public static boolean hasAnyStoredPin(Context ctx) {
+        if (hasPinSet(ctx) || hasDevicePinSet(ctx)) return true;
+        if (FirebaseAuth.getInstance().getCurrentUser() != null) return false;
+        SharedPreferences sp = SecurePrefs.get(ctx);
+        if (sp.getString(KEY_PIN_LEGACY, null) != null) return true;
+        java.util.Map<String, ?> all = sp.getAll();
+        if (all == null) return false;
+        for (java.util.Map.Entry<String, ?> entry : all.entrySet()) {
+            String key = entry.getKey();
+            if (key != null && key.startsWith(KEY_PIN_PREFIX)
+                    && entry.getValue() instanceof String
+                    && !((String) entry.getValue()).isEmpty()) {
+                return true;
+            }
+        }
+        return false;
+    }
+
     public static boolean verifyPin(Context ctx, String entered) {
         FirebaseUser user = FirebaseAuth.getInstance().getCurrentUser();
         if (user == null || !recoverPinSync(ctx)) return false;
@@ -481,13 +506,45 @@ public class PinManager {
         return verifyStoredHash(entered, stored);
     }
 
+    /**
+     * Verifies an entered PIN against persisted account PIN hash(es) when
+     * FirebaseAuth.getCurrentUser() is transiently null. Requires a durable
+     * SecurePrefs tier and clean PIN sync recovery, and evaluates every stored
+     * account hash without short-circuiting.
+     */
+    public static boolean verifyStoredAccountPinOffline(Context ctx, String entered) {
+        if (FirebaseAuth.getInstance().getCurrentUser() != null) {
+            return verifyPin(ctx, entered);
+        }
+        if (!recoverPinSync(ctx) || !SecurePrefs.getTier().isDurable()) return false;
+        SharedPreferences sp = SecurePrefs.get(ctx);
+        boolean matched = false;
+        String legacy = sp.getString(KEY_PIN_LEGACY, null);
+        if (legacy != null) {
+            matched |= verifyStoredHash(entered, legacy);
+        }
+        java.util.Map<String, ?> all = sp.getAll();
+        if (all != null) {
+            for (java.util.Map.Entry<String, ?> entry : all.entrySet()) {
+                String key = entry.getKey();
+                if (key != null && key.startsWith(KEY_PIN_PREFIX)
+                        && entry.getValue() instanceof String) {
+                    matched |= verifyStoredHash(entered, (String) entry.getValue());
+                }
+            }
+        }
+        return matched;
+    }
+
     public static void clearPin(Context ctx) {
         String key = pinKey();
         if (key == null) return;
-        SecurePrefs.get(ctx).edit()
+        FirebaseUser user = FirebaseAuth.getInstance().getCurrentUser();
+        SharedPreferences.Editor ed = SecurePrefs.get(ctx).edit()
                 .remove(key)
-                .remove(KEY_PIN_LEGACY)
-                .apply();
+                .remove(KEY_PIN_LEGACY);
+        if (user != null) ed.remove(KEY_LEN_PREFIX + user.getUid());
+        ed.commit();
     }
 
     // ── Device-scoped gate PIN ────────────────────────────────────────────

@@ -146,6 +146,10 @@ public class DuoShieldMessagingService extends FirebaseMessagingService {
     }
 
     private void handleCallInvite(Map<String, String> data) {
+        if (com.duoshield.app.security.DuressManager.isResetPending(this)
+                || com.google.firebase.auth.FirebaseAuth.getInstance().getCurrentUser() == null) {
+            return;
+        }
         String callId     = data.get("callId");
         String callerId   = data.get("callerId");
         String callerName = data.get("callerName");
@@ -175,7 +179,7 @@ public class DuoShieldMessagingService extends FirebaseMessagingService {
                 live != null && live.isActive(),
                 live != null ? live.callId() : null,
                 callId)) {
-            Log.i(TAG, "Auto-rejecting FCM call_invite " + callId + " — already in active call");
+            Log.i(TAG, "Auto-rejecting FCM call_invite " + com.duoshield.app.util.LogRedact.metadata(callId) + " — already in active call");
             new com.duoshield.app.call.CallSignalRepository(this).writeBusy(callId);
             NotificationHelper.createChannel(this);
             NotificationStyler.showMissedCall(this, callerName, callId);
@@ -194,6 +198,10 @@ public class DuoShieldMessagingService extends FirebaseMessagingService {
     }
 
     private void acknowledgeDelivery(String chatId, String messageId, String msgType) {
+        if (com.duoshield.app.security.DuressManager.isResetPending(this)
+                || com.google.firebase.auth.FirebaseAuth.getInstance().getCurrentUser() == null) {
+            return;
+        }
         // The FCM data payload can still land after the recipient has already opened
         // the chat and marked the message "read" (e.g. the push was delayed, or the
         // chat was foregrounded from a different trigger). An unconditional

@@ -91,7 +91,7 @@ public class BaseActivity extends AppCompatActivity {
             // Not an intentional sign-out — Firebase SDK may still be restoring
             // its session. Fail closed on local PIN lock so cached Room UI is never
             // exposed while FirebaseAuth.getCurrentUser() is transiently null.
-            if (PinManager.hasPinSet(this) && AppLockManager.shouldLock(this)) {
+            if (PinManager.hasAnyStoredPin(this) && AppLockManager.shouldLock(this)) {
                 LockScreenCover.show(this);
                 if (!lockScreenActive) {
                     lockScreenActive = true;

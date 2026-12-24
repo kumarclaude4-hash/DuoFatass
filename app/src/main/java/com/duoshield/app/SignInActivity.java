@@ -261,10 +261,10 @@ public class SignInActivity extends AppCompatActivity {
             // this account means setup did finish and the marker is stale, so clear it
             // and carry on rather than re-prompting for a PIN the user already set.
             if (PinManager.hasPinSet(this)) {
-                Log.i(TAG, "route: clearing stale pending_pin_setup_ (PIN already set)  uid=" + uid);
+                Log.i(TAG, "route: clearing stale pending_pin_setup_ (PIN already set)  uid=" + com.duoshield.app.util.LogRedact.uid(uid));
                 prefs.edit().remove("pending_pin_setup_" + uid).apply();
             } else {
-                Log.i(TAG, "route: → SetupPinActivity (interrupted mid-setup)  uid=" + uid);
+                Log.i(TAG, "route: → SetupPinActivity (interrupted mid-setup)  uid=" + com.duoshield.app.util.LogRedact.uid(uid));
                 Intent setupIntent = new Intent(this, SetupPinActivity.class);
                 setupIntent.putExtra(SetupPinActivity.EXTRA_ACCOUNT_CREATED, true);
                 setupIntent.putExtra(SetupPinActivity.EXTRA_RESUMED_SETUP, true);
@@ -275,7 +275,7 @@ public class SignInActivity extends AppCompatActivity {
             }
         }
 
-        Log.i(TAG, "route: → ConversationListActivity  uid=" + uid);
+        Log.i(TAG, "route: → ConversationListActivity  uid=" + com.duoshield.app.util.LogRedact.uid(uid));
         Intent intent = new Intent(this, ConversationListActivity.class);
         intent.setFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TASK);
         startActivity(intent);

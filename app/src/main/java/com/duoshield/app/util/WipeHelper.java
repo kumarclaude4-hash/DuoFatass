@@ -158,6 +158,19 @@ public class WipeHelper {
         } catch (Exception e) {
             Log.e(TAG, "Failed to clear SeedPhraseHelper derivation cache during wipe (" + com.duoshield.app.util.LogRedact.error(e) + ")");
         }
+        try {
+            com.duoshield.app.security.SessionKeyHolder.lock();
+            if (mode == WipeMode.DURESS) {
+                com.duoshield.app.security.PinKeyGate.clear(appCtx);
+            }
+        } catch (Exception e) {
+            Log.e(TAG, "Failed to clear session/PIN key gate during wipe (" + com.duoshield.app.util.LogRedact.error(e) + ")");
+        }
+        try {
+            com.duoshield.app.call.TurnCredentialCache.clear(appCtx);
+        } catch (Exception e) {
+            Log.w(TAG, "Failed to clear TURN credential cache during wipe (non-fatal): " + com.duoshield.app.util.LogRedact.error(e));
+        }
 
         // Step 5: Close the Room singleton BEFORE deleting the file, so the cached
         // instance cannot point at a deleted database on next access.
@@ -174,6 +187,16 @@ public class WipeHelper {
         }
         try { com.duoshield.app.util.SelfDestructScheduler.cancel(appCtx); } catch (Exception e) {
             Log.w(TAG, "SelfDestructScheduler.cancel() failed during wipe (non-fatal): " + com.duoshield.app.util.LogRedact.error(e));
+        }
+        try {
+            androidx.work.WorkManager wm = androidx.work.WorkManager.getInstance(appCtx);
+            wm.cancelUniqueWork("duoshield-message-outbox");
+            wm.cancelAllWorkByTag("b2_cleanup");
+            wm.cancelUniqueWork("SignalSignedPreKeyRotation");
+            wm.cancelUniqueWork("call_cleanup_periodic");
+            wm.cancelUniqueWork("StorageCleanup");
+        } catch (Exception e) {
+            Log.w(TAG, "WorkManager cancel failed during wipe (non-fatal): " + com.duoshield.app.util.LogRedact.error(e));
         }
 
         // DURESS only: destroy the contact backup so "Restore Contacts" cannot rebuild
@@ -192,8 +215,10 @@ public class WipeHelper {
         prefs.edit().clear().commit();
         appCtx.getSharedPreferences("duoshield_security_prefs", Context.MODE_PRIVATE)
               .edit().clear().commit();
-        appCtx.getSharedPreferences("duoshield_contacts_bak", Context.MODE_PRIVATE)
-              .edit().clear().commit();
+        if (mode == WipeMode.DURESS) {
+            appCtx.getSharedPreferences("duoshield_contacts_bak", Context.MODE_PRIVATE)
+                  .edit().clear().commit();
+        }
 
         // Step 8: Sign out of Firebase so no valid session token remains. Without this a
         // forensic extraction could reuse the token against Firestore until it expires
@@ -206,6 +231,12 @@ public class WipeHelper {
 
         // Step 9: Delete the temp/export cache directory (thumbnails, chat-export ZIPs,
         // transient decrypted files).
+        try {
+            deleteDir(new java.io.File(appCtx.getFilesDir(), "updates"));
+            androidx.core.app.NotificationManagerCompat.from(appCtx).cancelAll();
+        } catch (Exception e) {
+            Log.w(TAG, "Failed to clear updates/notifications during wipe (non-fatal): " + com.duoshield.app.util.LogRedact.error(e));
+        }
         try {
             deleteDir(appCtx.getCacheDir());
         } catch (Exception ignored) {}

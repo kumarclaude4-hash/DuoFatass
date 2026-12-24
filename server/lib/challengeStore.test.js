@@ -85,3 +85,17 @@ test("two different userIds get independent nonces", () => {
   assert.equal(store.consume("user-a", nonceA), true);
   assert.equal(store.consume("user-b", nonceB), true);
 });
+
+test('challengeStore evicts expired entries and enforces maxEntries cap', () => {
+  let t = 1_000_000;
+  const store = createChallengeStore({ ttlMs: 1000, now: () => t, maxEntries: 3 });
+  store.issue('u1');
+  store.issue('u2');
+  store.issue('u3');
+  assert.equal(store._size(), 3);
+  store.issue('u4');
+  assert.equal(store._size(), 3);
+  t += 2000;
+  store.issue('u5');
+  assert.equal(store._size(), 1);
+});

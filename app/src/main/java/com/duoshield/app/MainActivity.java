@@ -142,7 +142,7 @@ public class MainActivity extends AppCompatActivity {
             Class<?> dest = PendingLockStore.isRotationPrimaryDone(this)
                     ? ForcedDuressRotationActivity.class
                     : ForcedPrimaryPinRotationActivity.class;
-            Log.i("MainActivity", "route: → " + dest.getSimpleName() + " (interrupted mid-rotation) uid=" + myUid);
+            Log.i("MainActivity", "route: → " + dest.getSimpleName() + " (interrupted mid-rotation) uid=" + com.duoshield.app.util.LogRedact.uid(myUid));
             Intent rotationIntent = new Intent(this, dest);
             startActivity(rotationIntent);
             finish();
@@ -166,10 +166,10 @@ public class MainActivity extends AppCompatActivity {
             // restore) left the flag on with a real PIN present. Without this, the
             // flag routed the user back here on every single launch.
             if (PinManager.hasPinSet(this)) {
-                Log.i("MainActivity", "route: clearing stale pending_pin_setup_ (PIN already set) uid=" + myUid);
+                Log.i("MainActivity", "route: clearing stale pending_pin_setup_ (PIN already set) uid=" + com.duoshield.app.util.LogRedact.uid(myUid));
                 prefs.edit().remove("pending_pin_setup_" + myUid).apply();
             } else {
-                Log.i("MainActivity", "route: → SetupPinActivity (interrupted mid-setup) uid=" + myUid);
+                Log.i("MainActivity", "route: → SetupPinActivity (interrupted mid-setup) uid=" + com.duoshield.app.util.LogRedact.uid(myUid));
                 Intent setupIntent = new Intent(this, SetupPinActivity.class);
                 setupIntent.putExtra(SetupPinActivity.EXTRA_ACCOUNT_CREATED, true);
                 setupIntent.putExtra(SetupPinActivity.EXTRA_RESUMED_SETUP, true);

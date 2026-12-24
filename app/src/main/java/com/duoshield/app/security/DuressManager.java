@@ -1065,11 +1065,16 @@ public class DuressManager {
                     android.util.Log.w("DuressManager", "requestLockNonce: server returned HTTP " + code);
                     return null;
                 }
-                InputStream is = conn.getInputStream();
                 ByteArrayOutputStream buf = new ByteArrayOutputStream();
-                byte[] tmp = new byte[2048];
-                int n;
-                while ((n = is.read(tmp)) != -1) buf.write(tmp, 0, n);
+                try (InputStream is = conn.getInputStream()) {
+                    byte[] tmp = new byte[2048];
+                    int n;
+                    int totalRead = 0;
+                    while ((n = is.read(tmp)) != -1 && totalRead < 16_384) {
+                        buf.write(tmp, 0, n);
+                        totalRead += n;
+                    }
+                }
                 String body = buf.toString("UTF-8");
                 JSONObject json = new JSONObject(body);
                 String nonce = json.optString("nonce", null);
@@ -1090,9 +1095,15 @@ public class DuressManager {
     // ── Internal helpers ──────────────────────────────────────────────────────
 
     private static byte[] pbkdf2(String pin, byte[] salt) throws Exception {
-        KeySpec spec = new PBEKeySpec(pin.toCharArray(), salt, ITERATIONS, KEY_LEN);
-        SecretKeyFactory skf = SecretKeyFactory.getInstance("PBKDF2WithHmacSHA256");
-        return skf.generateSecret(spec).getEncoded();
+        char[] chars = pin.toCharArray();
+        PBEKeySpec spec = new PBEKeySpec(chars, salt, ITERATIONS, KEY_LEN);
+        try {
+            SecretKeyFactory skf = SecretKeyFactory.getInstance("PBKDF2WithHmacSHA256");
+            return skf.generateSecret(spec).getEncoded();
+        } finally {
+            spec.clearPassword();
+            java.util.Arrays.fill(chars, '\0');
+        }
     }
 
     private static void deleteDir(java.io.File dir) {

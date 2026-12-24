@@ -287,6 +287,13 @@ function createAdminSessionStore({
   async function sweep(maxDocs = 200) {
     const limit = Number.isSafeInteger(maxDocs) ? Math.max(1, Math.min(maxDocs, 500)) : 200;
     const snapshot = await sessions.where("purgeAt", "<=", new Date(now())).limit(limit).get();
+    if (!snapshot.docs.length) return 0;
+    if (typeof firestore.batch === "function") {
+      const batch = firestore.batch();
+      for (const doc of snapshot.docs) batch.delete(doc.ref);
+      await batch.commit();
+      return snapshot.docs.length;
+    }
     let removed = 0;
     for (const doc of snapshot.docs) {
       await doc.ref.delete();
