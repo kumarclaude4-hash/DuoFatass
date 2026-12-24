@@ -1,0 +1,21 @@
+name: Apply patch
+on:
+  push:
+    branches: [call-fixes-patch]
+    paths: ['DuoFatass-calls*.patch']
+permissions:
+  contents: write
+jobs:
+  apply:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git apply --3way --index DuoFatass-calls*.patch
+          git rm DuoFatass-calls*.patch
+          git commit -m "Apply call fixes patch"
+          git push
