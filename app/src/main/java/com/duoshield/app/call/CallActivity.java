@@ -28,6 +28,7 @@ import android.widget.TextView;
 import android.widget.Toast;
 
 import androidx.activity.OnBackPressedCallback;
+import androidx.annotation.NonNull;
 import androidx.appcompat.app.AppCompatActivity;
 
 import com.duoshield.app.BaseActivity;
@@ -40,9 +41,6 @@ import com.google.android.material.bottomsheet.BottomSheetDialog;
 import org.webrtc.EglBase;
 import org.webrtc.SurfaceViewRenderer;
 import org.webrtc.VideoTrack;
-
-    import com.duoshield.app.call.TurnBandwidthTracker;
-    import com.duoshield.app.call.TurnCredentialFetcher;
 
 import android.Manifest;
 import android.content.pm.PackageManager;
@@ -296,10 +294,15 @@ public class CallActivity extends AppCompatActivity implements CallSession.UiHoo
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
-        getWindow().addFlags(
-                WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON |
-                WindowManager.LayoutParams.FLAG_SHOW_WHEN_LOCKED |
-                WindowManager.LayoutParams.FLAG_TURN_SCREEN_ON);
+        getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
+            setShowWhenLocked(true);
+            setTurnScreenOn(true);
+        } else {
+            getWindow().addFlags(
+                    WindowManager.LayoutParams.FLAG_SHOW_WHEN_LOCKED |
+                    WindowManager.LayoutParams.FLAG_TURN_SCREEN_ON);
+        }
         setContentView(R.layout.activity_call);
 
         isCaller    = getIntent().getBooleanExtra(EXTRA_IS_CALLER, true);
@@ -677,17 +680,17 @@ public class CallActivity extends AppCompatActivity implements CallSession.UiHoo
      */
     private void setCompactAvatar(boolean compact) {
         if (avatarFrame != null) {
-            int size = dp(compact ? 56 : 128);
+            int size = dp(compact ? 56 : 180);
             ViewGroup.LayoutParams lp = avatarFrame.getLayoutParams();
             lp.width = size; lp.height = size;
             avatarFrame.setLayoutParams(lp);
         }
         if (tvCallAvatarInitial != null) {
-            int size = dp(compact ? 56 : 128);
+            int size = dp(compact ? 56 : 124);
             ViewGroup.LayoutParams lp = tvCallAvatarInitial.getLayoutParams();
             lp.width = size; lp.height = size;
             tvCallAvatarInitial.setLayoutParams(lp);
-            tvCallAvatarInitial.setTextSize(TypedValue.COMPLEX_UNIT_SP, compact ? 24 : 52);
+            tvCallAvatarInitial.setTextSize(TypedValue.COMPLEX_UNIT_SP, compact ? 24 : 50);
         }
         if (tvPipPartnerName != null) {
             tvPipPartnerName.setText(partnerName);
@@ -696,7 +699,7 @@ public class CallActivity extends AppCompatActivity implements CallSession.UiHoo
         if (tvCallStatus != null) {
             tvCallStatus.setTextSize(TypedValue.COMPLEX_UNIT_SP, compact ? 12 : 15);
             ViewGroup.MarginLayoutParams lp = (ViewGroup.MarginLayoutParams) tvCallStatus.getLayoutParams();
-            lp.topMargin = dp(compact ? 4 : 20);
+            lp.topMargin = dp(compact ? 4 : 12);
             tvCallStatus.setLayoutParams(lp);
         }
     }
@@ -824,12 +827,10 @@ public class CallActivity extends AppCompatActivity implements CallSession.UiHoo
         if (callPipLocalView == null || callPipRemoteView == null) return;
         EglBase eglBase = callManager.getEglBase();
         if (eglBase == null) return;
-        callPipLocalView.setZOrderMediaOverlay(true);
         callPipLocalView.init(eglBase.getEglBaseContext(), null);
         callPipLocalView.setScalingType(RendererCommon.ScalingType.SCALE_ASPECT_FILL);
         callPipLocalView.setEnableHardwareScaler(true);
 
-        callPipRemoteView.setZOrderMediaOverlay(true);
         callPipRemoteView.init(eglBase.getEglBaseContext(), null);
         callPipRemoteView.setScalingType(RendererCommon.ScalingType.SCALE_ASPECT_FILL);
         callPipRemoteView.setEnableHardwareScaler(true);
@@ -1013,6 +1014,9 @@ public class CallActivity extends AppCompatActivity implements CallSession.UiHoo
         acquireProximityWakeLock();
         checkAndShowTurnWarning();
         updatePipParams();
+        if (isInPictureInPictureMode()) {
+            applyPipUi(true);
+        }
     }
 
     /** Applies Google Meet active/idle pill styling to a circular control button. */
@@ -1325,6 +1329,7 @@ public class CallActivity extends AppCompatActivity implements CallSession.UiHoo
                                 return true;
                             }
                         }
+                        v.performClick();
                         swapVideoFeeds();
                         return true;
                     }
@@ -1582,8 +1587,8 @@ public class CallActivity extends AppCompatActivity implements CallSession.UiHoo
     }
 
     @Override
-    public void onRequestPermissionsResult(int requestCode, String[] permissions,
-                                           int[] grantResults) {
+    public void onRequestPermissionsResult(int requestCode, @NonNull String[] permissions,
+                                           @NonNull int[] grantResults) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults);
         if (requestCode != REQ_BLUETOOTH_CONNECT) return;
         // A request that resolves without showing a dialog never pauses the activity, so

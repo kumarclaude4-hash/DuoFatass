@@ -4,6 +4,7 @@ import android.Manifest;
 import android.app.Notification;
 import android.app.PendingIntent;
 import android.app.Service;
+import android.content.Context;
 import android.content.Intent;
 import android.content.pm.PackageManager;
 import android.os.Build;
@@ -44,10 +45,21 @@ public class CallForegroundService extends Service {
     private static final String TAG = "CallForegroundService";
 
     // ── Intent actions ────────────────────────────────────────────────────────
-    public static final String ACTION_START = "com.duoshield.call.START";
-    public static final String ACTION_STOP  = "com.duoshield.call.STOP";
-    public static final String ACTION_END   = "com.duoshield.call.END";
-    public static final String ACTION_MUTE  = "com.duoshield.call.MUTE";
+    public static final String ACTION_START   = "com.duoshield.call.START";
+    public static final String ACTION_STOP    = "com.duoshield.call.STOP";
+    public static final String ACTION_END     = "com.duoshield.call.END";
+    public static final String ACTION_MUTE    = "com.duoshield.call.MUTE";
+    public static final String ACTION_REFRESH = "com.duoshield.call.REFRESH";
+
+    /** Refreshes the ongoing notification (mute label/icon + chronometer) if a call is live. */
+    public static void refresh(Context ctx) {
+        if (ctx == null || !CallSession.isLive()) return;
+        try {
+            Intent i = new Intent(ctx.getApplicationContext(), CallForegroundService.class);
+            i.setAction(ACTION_REFRESH);
+            ctx.getApplicationContext().startService(i);
+        } catch (Exception ignored) { }
+    }
 
     // ── Extras (for ACTION_START) ─────────────────────────────────────────────
     public static final String EXTRA_PARTNER_NAME = "partner_name";
@@ -77,7 +89,7 @@ public class CallForegroundService extends Service {
         Log.d(TAG, "onStartCommand: " + action);
 
         if (ACTION_STOP.equals(action)) {
-            stopForeground(true);
+            stopForeground(STOP_FOREGROUND_REMOVE);
             stopSelf();
             return START_NOT_STICKY;
         }
@@ -87,20 +99,30 @@ public class CallForegroundService extends Service {
             // setPackage() scopes this broadcast to our own app — required since the
             // receiving BroadcastReceiver is registered non-exported.
             sendBroadcast(new Intent(BROADCAST_END_CALL).setPackage(getPackageName()));
-            stopForeground(true);
+            stopForeground(STOP_FOREGROUND_REMOVE);
             stopSelf();
             return START_NOT_STICKY;
         }
 
         if (ACTION_MUTE.equals(action)) {
+            // CallSession.toggleMute() -> setMuted() calls CallForegroundService.refresh()
+            // so the notification updates from the committed mute state rather than guessing.
             sendBroadcast(new Intent(BROADCAST_TOGGLE_MUTE).setPackage(getPackageName()));
-            // Refresh ongoing notification action label (Mute <-> Unmute) after toggle settles.
+            return START_NOT_STICKY;
+        }
+
+        if (ACTION_REFRESH.equals(action)) {
             CallSession s = CallSession.current();
-            boolean nextMuted = s != null && !s.isMuted();
-            android.app.NotificationManager nm = (android.app.NotificationManager)
-                    getSystemService(NOTIFICATION_SERVICE);
-            if (nm != null && CallSession.isLive()) {
-                nm.notify(NOTIFICATION_ID, buildNotification(lastPartnerName, lastCallId, lastIsVideo, nextMuted));
+            if (s != null && CallSession.isLive()) {
+                boolean canNotify = Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU
+                        || ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS)
+                                == PackageManager.PERMISSION_GRANTED;
+                android.app.NotificationManager nm = (android.app.NotificationManager)
+                        getSystemService(NOTIFICATION_SERVICE);
+                if (nm != null && canNotify) {
+                    nm.notify(NOTIFICATION_ID,
+                            buildNotification(lastPartnerName, lastCallId, lastIsVideo, s.isMuted()));
+                }
             }
             return START_NOT_STICKY;
         }
@@ -113,7 +135,7 @@ public class CallForegroundService extends Service {
             NotificationHelper.createChannel(this);
             NotificationStyler.cancelAllIncomingCalls(this);
             startForegroundSafe(buildNotification("DuoShield", null, false), false);
-            stopForeground(true);
+            stopForeground(STOP_FOREGROUND_REMOVE);
             stopSelf();
             return START_NOT_STICKY;
         }

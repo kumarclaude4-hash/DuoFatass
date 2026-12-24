@@ -5,6 +5,7 @@ import android.content.Intent;
 import android.content.pm.PackageManager;
 import android.os.Build;
 import android.os.Bundle;
+import android.text.TextUtils;
 import android.view.Menu;
 import android.view.MenuItem;
 import android.view.View;
@@ -87,7 +88,12 @@ public class CallHistoryActivity extends BaseActivity {
     }
 
     private void startCallBack(CallRecord record, boolean video) {
-        if (record == null || record.partnerId.isEmpty()) {
+        if (CallSession.isLive()) {
+            Toast.makeText(this, "Already in a call", Toast.LENGTH_SHORT).show();
+            CallSession.returnToCall(this);
+            return;
+        }
+        if (record == null || TextUtils.isEmpty(record.partnerId)) {
             Toast.makeText(this, "Cannot start call — missing contact", Toast.LENGTH_SHORT).show();
             return;
         }
@@ -132,7 +138,7 @@ public class CallHistoryActivity extends BaseActivity {
         intent.putExtra(CallActivity.EXTRA_MY_UID,       myUid);
         intent.putExtra(CallActivity.EXTRA_CALLEE_ID,    record.partnerId);
         intent.putExtra(CallActivity.EXTRA_PARTNER_NAME,
-                record.partnerName.isEmpty() ? record.partnerId : record.partnerName);
+                TextUtils.isEmpty(record.partnerName) ? record.partnerId : record.partnerName);
         if (chatId != null && !chatId.isEmpty()) {
             intent.putExtra(CallActivity.EXTRA_CHAT_ID, chatId);
         }

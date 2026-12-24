@@ -72,6 +72,7 @@ public class IncomingCallActivity extends AppCompatActivity {
     private Ringtone ringtone;
     private Vibrator vibrator;
     private boolean ringerSilenced = false;
+    private boolean silencingKeyDown = false;
     private AnimatorSet pulseAnimator;
     private final Handler timeoutHandler = new Handler(Looper.getMainLooper());
     private final ExecutorService historyExecutor = Executors.newSingleThreadExecutor();
@@ -136,6 +137,8 @@ public class IncomingCallActivity extends AppCompatActivity {
         btnAccept.setOnClickListener(v -> acceptCall());
         btnDecline.setOnClickListener(v -> declineCall());
 
+        watchCallerCancel();
+
         if (getIntent().getBooleanExtra("auto_answer", false)) {
             acceptCall();
             return;
@@ -144,7 +147,6 @@ public class IncomingCallActivity extends AppCompatActivity {
         startPulseAnimation();
         startRinging();
         startTimeout();
-        watchCallerCancel();
     }
 
     private void applySystemBarInsets() {
@@ -208,13 +210,18 @@ public class IncomingCallActivity extends AppCompatActivity {
     @Override
     public boolean dispatchKeyEvent(KeyEvent event) {
         int keyCode = event.getKeyCode();
-        if ((keyCode == KeyEvent.KEYCODE_VOLUME_DOWN || keyCode == KeyEvent.KEYCODE_VOLUME_UP)
-                && event.getAction() == KeyEvent.ACTION_DOWN
-                && !ringerSilenced) {
-            // Hardware volume button silences the ringtone/vibration without declining the call.
-            ringerSilenced = true;
-            stopRinging();
-            return true;
+        if (keyCode == KeyEvent.KEYCODE_VOLUME_DOWN || keyCode == KeyEvent.KEYCODE_VOLUME_UP) {
+            if (event.getAction() == KeyEvent.ACTION_DOWN && !ringerSilenced) {
+                // Hardware volume button silences the ringtone/vibration without declining the call.
+                ringerSilenced = true;
+                silencingKeyDown = true;
+                stopRinging();
+                return true;
+            }
+            if (event.getAction() == KeyEvent.ACTION_UP && silencingKeyDown) {
+                silencingKeyDown = false;
+                return true;
+            }
         }
         return super.dispatchKeyEvent(event);
     }
@@ -238,12 +245,10 @@ public class IncomingCallActivity extends AppCompatActivity {
             Uri ringtoneUri = RingtoneManager.getDefaultUri(RingtoneManager.TYPE_RINGTONE);
             ringtone = RingtoneManager.getRingtone(this, ringtoneUri);
             if (ringtone != null) {
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
-                    ringtone.setAudioAttributes(new AudioAttributes.Builder()
-                            .setUsage(AudioAttributes.USAGE_NOTIFICATION_RINGTONE)
-                            .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
-                            .build());
-                }
+                ringtone.setAudioAttributes(new AudioAttributes.Builder()
+                        .setUsage(AudioAttributes.USAGE_NOTIFICATION_RINGTONE)
+                        .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
+                        .build());
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
                     ringtone.setLooping(true);
                 }
@@ -256,11 +261,7 @@ public class IncomingCallActivity extends AppCompatActivity {
         vibrator = (Vibrator) getSystemService(VIBRATOR_SERVICE);
         if (vibrator != null && vibrator.hasVibrator()) {
             long[] pattern = {0, 500, 500};
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                vibrator.vibrate(VibrationEffect.createWaveform(pattern, 0));
-            } else {
-                vibrator.vibrate(pattern, 0);
-            }
+            vibrator.vibrate(VibrationEffect.createWaveform(pattern, 0));
         }
     }
 

@@ -197,6 +197,7 @@ public final class CallSession {
     public void setMuted(boolean m) {
         muted = m;
         manager.setMuted(m);
+        CallForegroundService.refresh(appCtx);
         UiHooks u = ui;
         if (u != null) u.onMuteChanged(m);
     }
@@ -396,6 +397,7 @@ public final class CallSession {
 
         @Override public void onCallTimerAnchor(long callStartLocalMs) {
             callStartMs = callStartLocalMs;
+            CallForegroundService.refresh(appCtx);
             UiHooks u = ui;
             if (u != null) u.onCallTimerAnchor(callStartLocalMs);
         }

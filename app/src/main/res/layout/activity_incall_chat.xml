@@ -214,6 +214,19 @@ Send a note during the call."
                     android:layout_height="match_parent" />
 
                 <TextView
+                    android:id="@+id/tvPipLocalInitial"
+                    android:layout_width="34dp"
+                    android:layout_height="34dp"
+                    android:layout_gravity="center"
+                    android:background="@drawable/bg_call_avatar"
+                    android:gravity="center"
+                    android:text="Y"
+                    android:textColor="#FFFFFF"
+                    android:textSize="14sp"
+                    android:textStyle="bold"
+                    android:visibility="gone" />
+
+                <TextView
                     android:id="@+id/tvPipLabel"
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
@@ -254,6 +267,19 @@ Send a note during the call."
                     android:id="@+id/pipSelfVideoView"
                     android:layout_width="match_parent"
                     android:layout_height="match_parent" />
+
+                <TextView
+                    android:id="@+id/tvPipRemoteInitial"
+                    android:layout_width="34dp"
+                    android:layout_height="34dp"
+                    android:layout_gravity="center"
+                    android:background="@drawable/bg_call_avatar"
+                    android:gravity="center"
+                    android:text="?"
+                    android:textColor="#FFFFFF"
+                    android:textSize="14sp"
+                    android:textStyle="bold"
+                    android:visibility="gone" />
 
                 <TextView
                     android:id="@+id/tvPipPartnerLabel"

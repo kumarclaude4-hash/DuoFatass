@@ -85,6 +85,8 @@ public class InCallChatActivity extends AppCompatActivity {
     private ImageView           ivPipMuteBadge;
     private TextView            tvPipLabel;
     private TextView            tvPipPartnerLabel;
+    private TextView            tvPipLocalInitial;
+    private TextView            tvPipRemoteInitial;
 
     // ── System Picture-in-Picture (Home from this screen on a video call) ─────
     private View                    chatColumn;
@@ -304,6 +306,7 @@ public class InCallChatActivity extends AppCompatActivity {
             pipContainer.setElevation(0f);
             if (chatColumn != null)        chatColumn.setVisibility(View.GONE);
             if (pipLocalContainer != null) pipLocalContainer.setVisibility(View.VISIBLE);
+            if (tvPipPartnerLabel != null) tvPipPartnerLabel.setMaxWidth(Integer.MAX_VALUE);
             syncPip();                                   // make sure the remote sink is attached
             pipHandler.removeCallbacks(pipRefresh);
             pipHandler.postDelayed(pipRefresh, 1_000L);  // notice the call ending while floating
@@ -317,6 +320,9 @@ public class InCallChatActivity extends AppCompatActivity {
             }
             if (chatColumn != null)        chatColumn.setVisibility(View.VISIBLE);
             if (pipLocalContainer != null) pipLocalContainer.setVisibility(View.VISIBLE);
+            if (tvPipPartnerLabel != null) {
+                tvPipPartnerLabel.setMaxWidth(Math.round(76f * getResources().getDisplayMetrics().density));
+            }
             syncPip();
         }
     }
@@ -413,6 +419,8 @@ public class InCallChatActivity extends AppCompatActivity {
         ivPipMuteBadge      = findViewById(R.id.ivPipMuteBadge);
         tvPipLabel          = findViewById(R.id.tvPipLabel);
         tvPipPartnerLabel   = findViewById(R.id.tvPipPartnerLabel);
+        tvPipLocalInitial   = findViewById(R.id.tvPipLocalInitial);
+        tvPipRemoteInitial  = findViewById(R.id.tvPipRemoteInitial);
         if (pipContainer == null || pipVideoView == null || pipSelfVideoView == null) return;
 
         if (!isVideo) {
@@ -442,6 +450,9 @@ public class InCallChatActivity extends AppCompatActivity {
 
         if (tvPipLabel != null) tvPipLabel.setText("You");
         if (tvPipPartnerLabel != null) tvPipPartnerLabel.setText(partnerName);
+        if (tvPipRemoteInitial != null && partnerName != null && !partnerName.trim().isEmpty()) {
+            tvPipRemoteInitial.setText(partnerName.trim().substring(0, 1).toUpperCase(java.util.Locale.US));
+        }
 
         setupPipGestures();
     }
@@ -492,6 +503,7 @@ public class InCallChatActivity extends AppCompatActivity {
                 case MotionEvent.ACTION_UP:
                     if (!dragged[0]) {
                         // Tap on floating video returns straight to the full call screen (Meet-style).
+                        v.performClick();
                         finish();
                     }
                     return true;
@@ -522,27 +534,36 @@ public class InCallChatActivity extends AppCompatActivity {
             return;
         }
 
-        VideoTrack local  = call.getLocalVideoTrack();
-        VideoTrack remote = call.getRemoteVideoTrack();
-        if (local == null && remote == null) {
-            detachPipSink();
-            pipContainer.setVisibility(View.GONE);
-            return;
-        }
+        CallSession s = CallSession.current();
+        VideoTrack rawLocal  = call.getLocalVideoTrack();
+        VideoTrack rawRemote = call.getRemoteVideoTrack();
+        boolean localCamOff  = (s != null && s.isCameraOff()) || rawLocal == null || !rawLocal.enabled();
+        boolean remoteCamOff = (s != null && s.isRemoteCameraOff()) || rawRemote == null;
+        VideoTrack local  = localCamOff ? null : rawLocal;
+        VideoTrack remote = remoteCamOff ? null : rawRemote;
 
-        if (!attachPipSink(true, local)) return;
+        attachPipSink(true, local);
         attachPipSink(false, remote);
 
         // Role never changes: local is mirrored on the left, partner is unmirrored on the right.
         pipVideoView.setMirror(call.isFrontCamera());
+        pipVideoView.setVisibility(local != null ? View.VISIBLE : View.INVISIBLE);
+        if (tvPipLocalInitial != null) {
+            tvPipLocalInitial.setVisibility(local != null ? View.GONE : View.VISIBLE);
+        }
+
         pipSelfVideoView.setMirror(false);
+        pipSelfVideoView.setVisibility(remote != null ? View.VISIBLE : View.INVISIBLE);
+        if (tvPipRemoteInitial != null) {
+            tvPipRemoteInitial.setVisibility(remote != null ? View.GONE : View.VISIBLE);
+        }
+
         pipContainer.setVisibility(View.VISIBLE);
 
         if (tvPipLabel != null) tvPipLabel.setText("You");
         if (tvPipPartnerLabel != null) tvPipPartnerLabel.setText(partnerName);
         if (ivPipMuteBadge != null) {
-            ivPipMuteBadge.setVisibility(local != null && call.isMicMuted()
-                    ? View.VISIBLE : View.GONE);
+            ivPipMuteBadge.setVisibility(call.isMicMuted() ? View.VISIBLE : View.GONE);
         }
     }
 

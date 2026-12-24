@@ -117,19 +117,28 @@ public class CallCleanupWorker extends Worker {
         for (String sub : subcollections) {
             try {
                 com.google.firebase.firestore.QuerySnapshot snap = Tasks.await(
-                        db.collection("calls").document(callId).collection(sub).get());
+                        db.collection("calls").document(callId).collection(sub).get(),
+                        30, TimeUnit.SECONDS);
                 for (com.google.firebase.firestore.DocumentSnapshot d : snap.getDocuments()) {
                     subDeletes.add(d.getReference().delete());
                 }
+            } catch (InterruptedException ie) {
+                Thread.currentThread().interrupt();
+                return;
             } catch (Exception ignored) { }
         }
         if (!subDeletes.isEmpty()) {
             try {
-                Tasks.await(Tasks.whenAllComplete(subDeletes));
+                Tasks.await(Tasks.whenAllComplete(subDeletes), 30, TimeUnit.SECONDS);
+            } catch (InterruptedException ie) {
+                Thread.currentThread().interrupt();
+                return;
             } catch (Exception ignored) { }
         }
         try {
-            Tasks.await(db.collection("calls").document(callId).delete());
+            Tasks.await(db.collection("calls").document(callId).delete(), 30, TimeUnit.SECONDS);
+        } catch (InterruptedException ie) {
+            Thread.currentThread().interrupt();
         } catch (Exception ignored) { }
     }
 

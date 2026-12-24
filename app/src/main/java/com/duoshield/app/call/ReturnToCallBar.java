@@ -57,6 +57,7 @@ public final class ReturnToCallBar {
     private boolean  dismissed;
 
     private int     origPaddingTop;
+    private int     appliedBarHeight;
     private boolean origClipToPadding;
 
     private final Runnable tick = new Runnable() {
@@ -106,6 +107,7 @@ public final class ReturnToCallBar {
         ViewCompat.setElevation(bar, dp(8));
 
         origPaddingTop    = content.getPaddingTop();
+        appliedBarHeight  = barHeight;
         origClipToPadding = isClipToPadding();
         setClipToPadding(false);
         content.setPadding(content.getPaddingLeft(), origPaddingTop + barHeight,
@@ -153,14 +155,16 @@ public final class ReturnToCallBar {
         if (bar == null) return;                       // install() never ran
         bar.animate().cancel();
         content.removeView(bar);
-        content.setPadding(content.getPaddingLeft(), origPaddingTop,
+        int restoredTop = Math.max(origPaddingTop, content.getPaddingTop() - appliedBarHeight);
+        content.setPadding(content.getPaddingLeft(), restoredTop,
                 content.getPaddingRight(), content.getPaddingBottom());
         setClipToPadding(origClipToPadding);
+        appliedBarHeight = 0;
         bar = null;
     }
 
     private boolean isClipToPadding() {
-        return content instanceof ViewGroup && content.getClipToPadding();
+        return content.getClipToPadding();
     }
 
     private void setClipToPadding(boolean clip) {

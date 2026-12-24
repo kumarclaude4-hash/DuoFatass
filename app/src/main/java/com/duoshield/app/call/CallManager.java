@@ -219,7 +219,7 @@ public class CallManager {
     private boolean callDocCreated = false;
     private boolean remoteDescSet = false;
     /** Guards against double-processing an answer snapshot while the E2EE key resolves. */
-    private boolean answerProcessing = false;
+    private volatile boolean answerProcessing = false;
     /** Wire SDP of the most-recently applied ICE-restart offer — prevents double-applying. */
     private String lastRestartOfferSdp = null;
     /** Wire SDP of the most-recently applied answer — allows applying a fresh answer after ICE restart. */
@@ -357,20 +357,23 @@ public class CallManager {
      */
     private static final long CONNECTION_TIMEOUT_MS = 60_000L;
     private final Handler  connectionTimeoutHandler  = new Handler(Looper.getMainLooper());
-    private final Runnable connectionTimeoutRunnable = () -> {
-        if (currentState != CallState.CONNECTED
-                && currentState != CallState.ENDED
-                && currentState != CallState.FAILED) {
-            Log.w(TAG, "Connection timed out after " + CONNECTION_TIMEOUT_MS / 1000 + "s");
-            if (callId != null && !callId.isEmpty()) {
-                repo.writeStatusAndDelete(callId, "timeout", "timeout");
+    private final Runnable connectionTimeoutRunnable = new Runnable() {
+        @Override
+        public void run() {
+            if (currentState != CallState.CONNECTED
+                    && currentState != CallState.ENDED
+                    && currentState != CallState.FAILED) {
+                Log.w(TAG, "Connection timed out after " + CONNECTION_TIMEOUT_MS / 1000 + "s");
+                if (callId != null && !callId.isEmpty()) {
+                    repo.writeStatusAndDelete(callId, "timeout", "timeout");
+                }
+                setState(CallState.FAILED);
+                CallListener l = listener;
+                if (l != null) {
+                    l.onError("Call connection timed out — check your network");
+                }
+                cleanup(true);
             }
-            setState(CallState.FAILED);
-            CallListener l = listener;
-            if (l != null) {
-                l.onError("Call connection timed out — check your network");
-            }
-            cleanup(true);
         }
     };
 
@@ -1085,13 +1088,13 @@ public class CallManager {
                     failSignalingCrypto("Call encryption verification failed");
                     return;
                 }
-                lastAnswerSdp = wireSdp;
                 boolean firstAnswer = !remoteDescSet;
                 if (firstAnswer) setState(CallState.CONNECTING);
                 SessionDescription remoteSdp = new SessionDescription(SessionDescription.Type.ANSWER, plainAnswer);
                 curPc.setRemoteDescription(new SdpObserver() {
                     @Override public void onCreateSuccess(SessionDescription s) {}
                     @Override public void onSetSuccess() {
+                        lastAnswerSdp = wireSdp;
                         remoteDescSet = true;
                         drainPendingCandidates();
                     }
@@ -1135,7 +1138,16 @@ public class CallManager {
                 if (l != null) l.onError("Call no longer available");
                 return;
             }
-            partnerUid = snap.getString("callerId");
+            String callerId = snap.getString("callerId");
+            if (callerId == null || callerId.isEmpty()) {
+                Log.e(TAG, "acceptCall: call doc missing callerId");
+                setState(CallState.FAILED);
+                CallListener l = listener;
+                if (l != null) l.onError("Invalid call invitation");
+                cleanup(true);
+                return;
+            }
+            partnerUid = callerId;
             // Attach candidate and status listeners only after partnerUid is resolved so
             // early caller ICE candidates never hit withSignalingKey() with partnerUid == null.
             listenForCallerCandidates();
@@ -1400,7 +1412,6 @@ public class CallManager {
                 String wireRestart = (String) restartOffer.get("sdp");
                 if (wireRestart != null && !wireRestart.isEmpty()
                         && !wireRestart.equals(lastRestartOfferSdp)) {
-                    lastRestartOfferSdp = wireRestart;
                     if (!CallSignalingCrypto.isEncrypted(wireRestart)) {
                         Log.e(TAG, "Rejected unencrypted ICE restart offer");
                         failSignalingCrypto("Call encryption verification failed");
@@ -1424,7 +1435,10 @@ public class CallManager {
                                 new SessionDescription(SessionDescription.Type.OFFER, plainRestart);
                         peerConnection.setRemoteDescription(new SdpObserver() {
                             @Override public void onCreateSuccess(SessionDescription s) {}
-                            @Override public void onSetSuccess() { createAnswer(); }
+                            @Override public void onSetSuccess() {
+                                lastRestartOfferSdp = wireRestart;
+                                createAnswer();
+                            }
                             @Override public void onCreateFailure(String s) {}
                             @Override public void onSetFailure(String s) {
                                 Log.w(TAG, "ICE restart setRemoteDesc (callee) failed");
