@@ -4471,13 +4471,15 @@ const server = http.createServer((req, res) => {
   // autofilled. A successful token check becomes a short-lived HttpOnly
   // session cookie, so the admin API can authenticate normal same-origin
   // requests without exposing the token to page JavaScript.
+  const isCrossSiteAdminPost = (eventName, routePath) => {
+    if (String(req.headers["sec-fetch-site"] || "").toLowerCase() !== "cross-site") return false;
+    auditAdminEvent(eventName, req, { path: routePath });
+    res.writeHead(403, { "Content-Type": "text/plain", "Cache-Control": "no-store" });
+    res.end("Cross-site request rejected");
+    return true;
+  };
   if (req.method === "POST" && requestPath === "/admin/login") {
-    if (String(req.headers["sec-fetch-site"] || "").toLowerCase() === "cross-site") {
-      auditAdminEvent("admin_login_blocked_cross_site", req, { path: "/admin/login" });
-      res.writeHead(403, { "Content-Type": "text/plain", "Cache-Control": "no-store" });
-      res.end("Cross-site request rejected");
-      return;
-    }
+    if (isCrossSiteAdminPost("admin_login_blocked_cross_site", "/admin/login")) return;
     collectBody(req, res, async (body) => {
       const params = new URLSearchParams(body);
       const supplied = (params.get("token") || "").trim();
@@ -4601,12 +4603,7 @@ const server = http.createServer((req, res) => {
   // logout. The local browser cookie is cleared even when Firestore is down;
   // the 503 makes clear that a copied cookie may not have been revoked yet.
   if (req.method === "POST" && requestPath === "/admin/logout") {
-    if (String(req.headers["sec-fetch-site"] || "").toLowerCase() === "cross-site") {
-      auditAdminEvent("admin_logout_blocked_cross_site", req, { path: "/admin/logout" });
-      res.writeHead(403, { "Content-Type": "text/plain", "Cache-Control": "no-store" });
-      res.end("Cross-site request rejected");
-      return;
-    }
+    if (isCrossSiteAdminPost("admin_logout_blocked_cross_site", "/admin/logout")) return;
     (async () => {
       const sessionId = getCookie(req, "duoshield_admin_session");
       let revokeSucceeded = !sessionId;
