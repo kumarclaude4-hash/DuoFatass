@@ -238,12 +238,12 @@ public class CallManager {
     /** Interval between WebRTC stats polls while connected. */
     private static final long STATS_POLL_INTERVAL_MS = 10_000L;
     /** Cumulative estimated Cloudflare TURN egress received by this client. */
-    private long sessionEgressBytesTotal = 0L;
+    private volatile long sessionEgressBytesTotal = 0L;
     /** Invalidates asynchronous stats callbacks from a previous call/session. */
     private volatile long statsGeneration = 0L;
     /** Last snapshot of transport bytes from the stats report (to compute deltas). */
-    private long lastTransportBytesSent     = -1L;
-    private long lastTransportBytesReceived = -1L;
+    private volatile long lastTransportBytesSent     = -1L;
+    private volatile long lastTransportBytesReceived = -1L;
     /**
      * True once WebRTC stats confirm the selected candidate pair is a relay
      * (i.e. traffic is actually going through Cloudflare TURN).  We only
@@ -251,7 +251,7 @@ public class CallManager {
      * the estimate of monthly Cloudflare egress — when this flag is set.  P2P calls (srflx
      * or host candidate pairs) are free and must not erode the quota counter.
      */
-    private boolean isRelayCall = false;
+    private volatile boolean isRelayCall = false;
     /**
      * Used to hop back to the main thread for listener callbacks that originate off it
      * (e.g. WebRTC camera-switch callbacks, which arrive on a camera thread).
@@ -654,8 +654,12 @@ public class CallManager {
 
         String   turnUser = cache.getUsername();
         String   turnCred = cache.getCredential();
+        String[] turnUrls = cache.getUrls();
+        if (turnUrls == null || turnUser == null || turnCred == null) {
+            return list;
+        }
         // All URLs from Cloudflare share the same username/credential.
-        for (String url : cache.getUrls()) {
+        for (String url : turnUrls) {
             if (url != null && !url.isEmpty()) {
                 list.add(PeerConnection.IceServer.builder(url)
                         .setUsername(turnUser)
@@ -1004,8 +1008,10 @@ public class CallManager {
                                             listenForCalleeCandidates();
                                         }
                                         @Override public void onFailure(Exception e) {
+                                            Log.e(TAG, "createCallDoc failed (" + com.duoshield.app.util.LogRedact.error(e) + ")");
+                                            cleanup(true);
                                             setState(CallState.FAILED);
-                                            if (listener != null) listener.onError("Failed to create call: " + e.getMessage());
+                                            if (listener != null) listener.onError("Failed to start call. Please try again.");
                                         }
                                     });
                         }, () -> failSignalingCrypto("Unable to establish encrypted call signaling"));
@@ -1495,7 +1501,7 @@ public class CallManager {
         final boolean fromCaller = !isCaller;
         final String cid = callId;
         withSignalingKey(key -> {
-            if (currentState == CallState.ENDED || currentState == CallState.FAILED) return;
+            if (cleanedUp || currentState == CallState.ENDED || currentState == CallState.FAILED) return;
             String plainCandidate;
             try {
                 plainCandidate = CallSignalingCrypto.decryptIceCandidate(
@@ -1507,10 +1513,15 @@ public class CallManager {
                 return;
             }
             IceCandidate candidate = new IceCandidate(sdpMid, sdpMLineIndex, plainCandidate);
+            PeerConnection curPc = null;
+            synchronized (cleanupLock) {
+                if (cleanedUp) return;
+                curPc = peerConnection;
+            }
             synchronized (pendingCandidates) {
-                if (remoteDescSet && peerConnection != null) {
-                    peerConnection.addIceCandidate(candidate);
-                } else {
+                if (remoteDescSet && curPc != null && !cleanedUp) {
+                    curPc.addIceCandidate(candidate);
+                } else if (!cleanedUp) {
                     pendingCandidates.add(candidate);
                 }
             }
@@ -1522,7 +1533,7 @@ public class CallManager {
         final String cid = callId;
         final boolean caller = isCaller;
         withSignalingKey(key -> {
-            if (currentState == CallState.ENDED || currentState == CallState.FAILED) return;
+            if (cleanedUp || currentState == CallState.ENDED || currentState == CallState.FAILED) return;
             try {
                 String encryptedCandidate = CallSignalingCrypto.encryptIceCandidate(
                         key, cid, callerUid(), calleeUid(), caller,

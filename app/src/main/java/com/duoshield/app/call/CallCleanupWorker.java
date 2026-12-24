@@ -39,7 +39,7 @@ public class CallCleanupWorker extends Worker {
     static final String WORK_TAG = "call_cleanup_periodic";
 
     private static final List<String> STALE_STATUSES =
-            Arrays.asList("ringing", "missed", "timeout");
+            Arrays.asList("ringing", "missed", "timeout", "ended", "declined", "busy", "cancelled", "canceled", "accepted");
     private static final long STALE_THRESHOLD_MS = 24 * 60 * 60 * 1000L;
 
     public CallCleanupWorker(@NonNull Context context, @NonNull WorkerParameters params) {
@@ -143,8 +143,12 @@ public class CallCleanupWorker extends Worker {
     }
 
     public static void scheduleIfNeeded(Context ctx) {
+        androidx.work.Constraints constraints = new androidx.work.Constraints.Builder()
+                .setRequiredNetworkType(androidx.work.NetworkType.CONNECTED)
+                .build();
         PeriodicWorkRequest req = new PeriodicWorkRequest.Builder(
                 CallCleanupWorker.class, 12, TimeUnit.HOURS)
+                .setConstraints(constraints)
                 .addTag(WORK_TAG)
                 .build();
         WorkManager.getInstance(ctx).enqueueUniquePeriodicWork(

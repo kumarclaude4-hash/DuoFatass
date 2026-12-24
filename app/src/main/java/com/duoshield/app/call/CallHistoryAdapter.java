@@ -21,9 +21,9 @@ import java.util.List;
 import java.util.Locale;
 
 public class CallHistoryAdapter extends RecyclerView.Adapter<CallHistoryAdapter.VH> {
-    private static final SimpleDateFormat FMT_TIME = new SimpleDateFormat("HH:mm", Locale.getDefault());
-    private static final SimpleDateFormat FMT_DAY  = new SimpleDateFormat("EEE", Locale.getDefault());
-    private static final SimpleDateFormat FMT_DATE = new SimpleDateFormat("dd/MM/yy", Locale.getDefault());
+    private static String fmt(String pattern, Date date) {
+        return new SimpleDateFormat(pattern, Locale.getDefault()).format(date);
+    }
 
     public interface OnItemLongClickListener {
         void onLongClick(CallRecord record);
@@ -52,16 +52,16 @@ public class CallHistoryAdapter extends RecyclerView.Adapter<CallHistoryAdapter.
             @Override public int getOldListSize() { return items.size(); }
             @Override public int getNewListSize() { return newItems.size(); }
             @Override public boolean areItemsTheSame(int oldIndex, int newIndex) {
-                return items.get(oldIndex).id.equals(newItems.get(newIndex).id);
+                return java.util.Objects.equals(items.get(oldIndex).id, newItems.get(newIndex).id);
             }
             @Override public boolean areContentsTheSame(int oldIndex, int newIndex) {
                 CallRecord a = items.get(oldIndex), b = newItems.get(newIndex);
-                return a.outcome.equals(b.outcome)
+                return java.util.Objects.equals(a.outcome, b.outcome)
                         && a.durationSeconds == b.durationSeconds
                         && a.isVideo == b.isVideo
                         && a.startedAt == b.startedAt
-                        && a.direction.equals(b.direction)
-                        && a.partnerName.equals(b.partnerName);
+                        && java.util.Objects.equals(a.direction, b.direction)
+                        && java.util.Objects.equals(a.partnerName, b.partnerName);
             }
         });
         items = new ArrayList<>(newItems);
@@ -79,12 +79,14 @@ public class CallHistoryAdapter extends RecyclerView.Adapter<CallHistoryAdapter.
     @Override
     public void onBindViewHolder(@NonNull VH h, int position) {
         CallRecord r = items.get(position);
-        String displayName = r.partnerName.isEmpty() ? r.partnerId : r.partnerName;
+        String displayName = android.text.TextUtils.isEmpty(r.partnerName)
+                ? (r.partnerId != null ? r.partnerId : "")
+                : r.partnerName;
         h.tvName.setText(displayName);
         if (h.tvAvatar != null) {
             String initial = displayName.isEmpty()
                     ? "?"
-                    : displayName.substring(0, 1).toUpperCase(Locale.US);
+                    : displayName.substring(0, displayName.offsetByCodePoints(0, 1)).toUpperCase(Locale.ROOT);
             h.tvAvatar.setText(initial);
         }
         h.tvTime.setText(formatTime(r.startedAt));
@@ -160,7 +162,7 @@ public class CallHistoryAdapter extends RecyclerView.Adapter<CallHistoryAdapter.
 
         if (now.get(Calendar.YEAR) == then.get(Calendar.YEAR)
                 && now.get(Calendar.DAY_OF_YEAR) == then.get(Calendar.DAY_OF_YEAR)) {
-            return FMT_TIME.format(date);
+            return fmt("HH:mm", date);
         }
         Calendar yesterday = (Calendar) now.clone();
         yesterday.add(Calendar.DAY_OF_YEAR, -1);
@@ -170,9 +172,9 @@ public class CallHistoryAdapter extends RecyclerView.Adapter<CallHistoryAdapter.
         }
         long diffMs = now.getTimeInMillis() - epochMs;
         if (diffMs >= 0 && diffMs < 7L * 24 * 60 * 60 * 1000) {
-            return FMT_DAY.format(date);
+            return fmt("EEE", date);
         }
-        return FMT_DATE.format(date);
+        return fmt("dd/MM/yy", date);
     }
 
     private String formatDuration(int seconds) {

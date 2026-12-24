@@ -114,7 +114,13 @@ public class TurnCredentialFetcher {
         if (retriesLeft > 0) {
             Log.w(TAG, "TURN fetch failed — retrying in " + RETRY_DELAY_MS
                     + " ms (" + retriesLeft + " attempt(s) left)");
-            try { Thread.sleep(RETRY_DELAY_MS); } catch (InterruptedException ignored) {}
+            try {
+                Thread.sleep(RETRY_DELAY_MS);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                if (callback != null) callback.onResult(false);
+                return;
+            }
             doFetchWithRetry(idToken, retriesLeft - 1, callback);
         } else {
             Log.e(TAG, "TURN credential fetch failed after " + MAX_RETRIES + " attempts");

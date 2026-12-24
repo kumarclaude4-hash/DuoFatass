@@ -87,11 +87,12 @@ public class TurnCredentialCache {
         TurnCredentialCache cache = get();
         if (cache.prefs != null) return; // already initialised
         try {
-            MasterKey masterKey = new MasterKey.Builder(context)
+            Context appCtx = context.getApplicationContext();
+            MasterKey masterKey = new MasterKey.Builder(appCtx)
                     .setKeyScheme(MasterKey.KeyScheme.AES256_GCM)
                     .build();
             cache.prefs = EncryptedSharedPreferences.create(
-                    context,
+                    appCtx,
                     PREFS_NAME,
                     masterKey,
                     EncryptedSharedPreferences.PrefKeyEncryptionScheme.AES256_SIV,

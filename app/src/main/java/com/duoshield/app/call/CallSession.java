@@ -244,10 +244,12 @@ public final class CallSession {
                     if (change == AudioManager.AUDIOFOCUS_LOSS_TRANSIENT
                             || change == AudioManager.AUDIOFOCUS_LOSS) {
                         manager.setMuted(true);
+                        CallForegroundService.refresh(appCtx);
                         UiHooks u = ui;
                         if (u != null) main.post(() -> u.onMuteChanged(true));
                     } else if (change == AudioManager.AUDIOFOCUS_GAIN) {
                         manager.setMuted(muted);
+                        CallForegroundService.refresh(appCtx);
                         UiHooks u = ui;
                         if (u != null) main.post(() -> u.onMuteChanged(muted));
                     }
@@ -283,6 +285,7 @@ public final class CallSession {
     /** Wired & Bluetooth headset connect/disconnect → auto-route to earbuds, fallback cleanly. */
     private final BroadcastReceiver headsetReceiver = new BroadcastReceiver() {
         @Override public void onReceive(Context context, Intent intent) {
+            if (intent == null) return;
             String action = intent.getAction();
             AudioRouteController routes = manager.audioRoute();
             if (routes == null) return;
@@ -336,7 +339,7 @@ public final class CallSession {
         headsetFilter.addAction(AudioManager.ACTION_HEADSET_PLUG);
         headsetFilter.addAction(AudioManager.ACTION_SCO_AUDIO_STATE_UPDATED);
         headsetFilter.addAction(android.bluetooth.BluetoothHeadset.ACTION_CONNECTION_STATE_CHANGED);
-        appCtx.registerReceiver(headsetReceiver, headsetFilter);
+        ContextCompat.registerReceiver(appCtx, headsetReceiver, headsetFilter, ContextCompat.RECEIVER_NOT_EXPORTED);
         IntentFilter f = new IntentFilter();
         f.addAction(CallForegroundService.BROADCAST_END_CALL);
         f.addAction(CallForegroundService.BROADCAST_TOGGLE_MUTE);

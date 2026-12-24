@@ -170,10 +170,13 @@ public class CallHistoryActivity extends BaseActivity {
         new MaterialAlertDialogBuilder(this)
                 .setTitle("Delete entry")
                 .setMessage("Remove this call from your history?")
-                .setPositiveButton("Delete", (d, w) -> executor.execute(() -> {
-                    db.callHistoryDao().deleteById(record.id);
-                    loadHistory();
-                }))
+                .setPositiveButton("Delete", (d, w) -> {
+                    if (isDestroyed() || executor == null || executor.isShutdown()) return;
+                    executor.execute(() -> {
+                        db.callHistoryDao().deleteById(record.id);
+                        loadHistory();
+                    });
+                })
                 .setNegativeButton("Cancel", null)
                 .show();
     }
@@ -200,10 +203,13 @@ public class CallHistoryActivity extends BaseActivity {
             new MaterialAlertDialogBuilder(this)
                     .setTitle("Clear call history")
                     .setMessage("All call history will be deleted. This cannot be undone.")
-                    .setPositiveButton("Clear all", (d, w) -> executor.execute(() -> {
-                        db.callHistoryDao().deleteAll();
-                        loadHistory();
-                    }))
+                    .setPositiveButton("Clear all", (d, w) -> {
+                        if (isDestroyed() || executor == null || executor.isShutdown()) return;
+                        executor.execute(() -> {
+                            db.callHistoryDao().deleteAll();
+                            loadHistory();
+                        });
+                    })
                     .setNegativeButton("Cancel", null)
                     .show();
             return true;
@@ -214,6 +220,6 @@ public class CallHistoryActivity extends BaseActivity {
     @Override
     protected void onDestroy() {
         super.onDestroy();
-        if (executor != null) executor.shutdownNow();
+        if (executor != null) executor.shutdown();
     }
 }

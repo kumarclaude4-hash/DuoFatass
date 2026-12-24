@@ -88,9 +88,9 @@
     <!-- Quick call-back button (voice or video matching record) -->
     <ImageView
         android:id="@+id/btnCallBack"
-        android:layout_width="42dp"
-        android:layout_height="42dp"
-        android:padding="10dp"
+        android:layout_width="48dp"
+        android:layout_height="48dp"
+        android:padding="13dp"
         android:src="@drawable/ic_call_phone"
         android:background="?attr/selectableItemBackgroundBorderless"
         app:tint="@color/ds_accent"

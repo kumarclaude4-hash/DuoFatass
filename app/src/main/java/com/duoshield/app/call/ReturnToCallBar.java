@@ -32,7 +32,7 @@ import androidx.core.view.WindowInsetsCompat;
 public final class ReturnToCallBar {
 
     private static final String VIEW_TAG = "return_to_call_bar";
-    private static final int    BAR_DP   = 38;
+    private static final int    BAR_DP   = 48;
     private static final int    GREEN    = 0xFF1E8E3E;
 
     /**

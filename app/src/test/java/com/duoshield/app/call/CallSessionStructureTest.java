@@ -71,7 +71,7 @@ public class CallSessionStructureTest {
         String s = src("call/CallSession.java");
         assertTrue(s.contains("BROADCAST_END_CALL"));
         assertTrue(s.contains("BROADCAST_TOGGLE_MUTE"));
-        assertTrue("registered on the application context, not a screen", s.contains("appCtx.registerReceiver("));
+        assertTrue("registered on the application context, not a screen", s.contains("ContextCompat.registerReceiver(appCtx,"));
     }
 
     // ── app lock ─────────────────────────────────────────────────────────────
