@@ -663,6 +663,23 @@ async function adjustUserBytes(env, holder, deltaBytes) {
 // Used during the scheduled cron to reconcile the B2 storage counter.
 // Returns null on error so the caller can skip the KV update rather than
 // overwriting a valid counter with 0.
+const XML_ENTITY_MAP = {
+  '&amp;': '&',
+  '&lt;': '<',
+  '&gt;': '>',
+  '&quot;': '"',
+  '&apos;': "'",
+};
+
+/**
+ * Single-pass XML entity unescaping so literal sequences like `&amp;lt;`
+ * decode to `&lt;` instead of being double-unescaped into `<` (CodeQL js/double-escaping).
+ */
+export function unescapeXmlEntities(value) {
+  if (!value) return '';
+  return String(value).replace(/&(amp|lt|gt|quot|apos);/g, (entity) => XML_ENTITY_MAP[entity]);
+}
+
 async function getB2TotalBytes(b2, env) {
   let total             = 0;
   let continuationToken = '';
@@ -694,12 +711,7 @@ async function getB2TotalBytes(b2, env) {
       console.error('B2 ListObjectsV2 truncated without NextContinuationToken');
       return null;
     }
-    continuationToken = rawToken
-      .replace(/&amp;/g, '&')
-      .replace(/&lt;/g, '<')
-      .replace(/&gt;/g, '>')
-      .replace(/&quot;/g, '"')
-      .replace(/&apos;/g, "'");
+    continuationToken = unescapeXmlEntities(rawToken);
   } while (continuationToken);
   return total;
 }
