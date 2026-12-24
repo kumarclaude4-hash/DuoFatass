@@ -212,18 +212,7 @@ public class ChatMediaActivity extends BaseActivity {
     private volatile boolean safetyChangeAcknowledgedForSession = false;
     private boolean safetyNumberListenerRegistered = false;
     private final android.content.SharedPreferences.OnSharedPreferenceChangeListener safetyNumberPrefsListener =
-            (prefs, key) -> {
-                if (partnerUid == null) return;
-                if (!com.duoshield.app.util.VerificationStore.isSafetyNumberKey(key, partnerUid)) return;
-                if (com.duoshield.app.util.VerificationStore.isSafetyNumberChanged(this, partnerUid)) {
-                    safetyChangeAcknowledgedForSession = false;
-                }
-                runOnUiThread(() -> {
-                    if (!isFinishing() && !isDestroyed()) {
-                        checkSafetyNumberBanner();
-                    }
-                });
-            };
+            this::onSafetyNumberPrefChanged;
 
     private static final long[]   DISAPPEAR_OPTS_MS    = {0, 5_000L, 30_000L, 60_000L, 300_000L, 3_600_000L, 86_400_000L, 604_800_000L};
     private static final String[] DISAPPEAR_OPTS_LBL   = {"Off", "5 seconds", "30 seconds", "1 minute", "5 minutes", "1 hour", "1 day", "1 week"};
@@ -2951,6 +2940,19 @@ public class ChatMediaActivity extends BaseActivity {
      * Enforces {@link com.duoshield.app.security.SafetyNumberSendPolicy} before sending
      * when a contact's Signal identity key has changed or failed manual QR verification.
      */
+    private void onSafetyNumberPrefChanged(android.content.SharedPreferences prefs, String key) {
+        if (partnerUid == null) return;
+        if (!com.duoshield.app.util.VerificationStore.isSafetyNumberKey(key, partnerUid)) return;
+        if (com.duoshield.app.util.VerificationStore.isSafetyNumberChanged(this, partnerUid)) {
+            safetyChangeAcknowledgedForSession = false;
+        }
+        runOnUiThread(() -> {
+            if (!isFinishing() && !isDestroyed()) {
+                checkSafetyNumberBanner();
+            }
+        });
+    }
+
     private void guardSendForSafetyNumber(Runnable onProceed) {
         if (partnerUid == null) {
             onProceed.run();
