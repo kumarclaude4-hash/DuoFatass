@@ -206,14 +206,19 @@ public class MessageSearchActivity extends BaseActivity {
     }
 
     private void resolveDirectPartnerAndOpen(Intent intent, String conversationId) {
+        final String resolvedMyUid = myUid != null
+                ? myUid
+                : com.google.firebase.auth.FirebaseAuth.getInstance().getUid();
+        if (resolvedMyUid == null) return;
         com.google.firebase.firestore.FirebaseFirestore.getInstance()
                 .collection("chats").document(conversationId).get()
                 .addOnSuccessListener(chat -> {
+                    if (isFinishing() || isDestroyed()) return;
                     Object value = chat.get("participants");
                     if (!(value instanceof java.util.List)) return;
                     String partner = null;
                     for (Object item : (java.util.List<?>) value) {
-                        if (item != null && !myUid.equals(String.valueOf(item))) {
+                        if (item != null && !resolvedMyUid.equals(String.valueOf(item))) {
                             partner = String.valueOf(item);
                             break;
                         }

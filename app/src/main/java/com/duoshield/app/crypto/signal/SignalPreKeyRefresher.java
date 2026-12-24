@@ -120,8 +120,14 @@ public final class SignalPreKeyRefresher {
         }
 
         // ── 4. Append through the authenticated, transaction-backed server API ──
-        // Private halves remain in SecurePrefs; only bounded public entries are sent.
-        SignalKeyApi.appendPreKeys(publicEntries, startId);
+        // Private halves remain in SecurePrefs; roll back locally if upload fails
+        // so getPreKeyCount() does not stall future replenishment attempts.
+        try {
+            SignalKeyApi.appendPreKeys(publicEntries, startId);
+        } catch (Exception uploadError) {
+            SignalKeyManager.removePreKeys(ctx, newKeys);
+            throw uploadError;
+        }
         Log.d(TAG, "Uploaded " + BATCH_SIZE + " pre-keys through the server API (IDs "
                 + startId + " – " + (startId + BATCH_SIZE - 1) + ").");
     }

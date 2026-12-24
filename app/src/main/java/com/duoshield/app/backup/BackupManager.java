@@ -1210,6 +1210,7 @@ public final class BackupManager {
         // Fields added in later Room versions — default to false for legacy docs
         m.setForwarded(o.optBoolean("forwarded", false));
         m.setEdited(o.optBoolean("edited",       false));
+        m.setDeleted(o.optBoolean("isDeleted",   false));
         m.starred = o.optBoolean("starred",      false);
 
         return m;

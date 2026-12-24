@@ -134,9 +134,8 @@ public class KeyFingerprintActivity extends BaseActivity {
             String partnerIdentityB64 = null;
             if (partnerUid != null) {
                 partnerIdentityB64 = sp.getString("signal_partner_identity_key_" + partnerUid, null);
-            }
-            if (partnerIdentityB64 == null) {
-                // Legacy fallback for existing installs (unscoped key written by old code)
+            } else {
+                // Legacy fallback only when no partnerUid context is present.
                 partnerIdentityB64 = sp.getString("signal_partner_identity_key", null);
             }
             if (partnerIdentityB64 != null) {

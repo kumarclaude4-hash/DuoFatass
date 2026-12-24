@@ -52,11 +52,6 @@ public class SelfDestructWorker extends Worker {
                 .getSharedPreferences("duoshield_prefs", Context.MODE_PRIVATE);
 
         String conversationId = prefs.getString("conversation_id", null);
-        if (conversationId == null) {
-            Log.d(TAG, "No conversation — nothing to delete.");
-            return Result.success();
-        }
-
         long now = System.currentTimeMillis();
 
         // S08-M3: the database key is PIN-wrapped, so this worker cannot open the
@@ -90,7 +85,9 @@ public class SelfDestructWorker extends Worker {
             Log.d(TAG, "Room: deleted " + roomDeleted + " message(s) with expiresAt ≤ " + now);
 
             // Mirror the deletion in Firestore so both sides stay in sync.
-            int firestoreDeleted = deleteExpiredFromFirestore(conversationId, now);
+            int firestoreDeleted = (conversationId != null && !conversationId.isEmpty())
+                    ? deleteExpiredFromFirestore(conversationId, now)
+                    : 0;
 
             // S08-H3: a disappearing message's decrypted image/video thumbnail is
             // decoded through Glide (see MessageAdapter), which persists the decoded

@@ -58,33 +58,34 @@ public abstract class AppDatabase extends RoomDatabase {
             // send us into the destructive branch below and wipe the user's
             // entire message history (SEC-D02).
             byte[] passphrase = DatabaseKeyProvider.getOrCreate(context);
+            // SupportFactory (SQLCipher 4.5.4) retains this byte[] reference and clears
+            // it internally (clearPassphrase=true) right after opening the database.
+            // Zeroing it beforehand would open with an all-zero key.
             SupportFactory factory = new SupportFactory(passphrase);
-            java.util.Arrays.fill(passphrase, (byte) 0); // zero out after handing to factory
             try {
                 instance = buildDatabase(context.getApplicationContext(), factory);
                 // Force-open to detect a pre-existing unencrypted file early
                 instance.getOpenHelper().getWritableDatabase();
             } catch (Exception e) {
+                java.util.Arrays.fill(passphrase, (byte) 0);
                 try { if (instance != null) instance.close(); } catch (Exception ignored) {}
                 instance = null;
 
                 // Only destroy the file for the one case this recovery exists for:
-                // a legacy *unencrypted* database that SQLCipher cannot interpret.
-                // Any other failure (failed migration, disk full, transient I/O)
-                // must propagate — deleting on those turned recoverable faults
-                // into permanent, silent loss of every message (SEC-D02).
-                if (!isNotADatabaseError(e)) {
+                // a verified legacy *unencrypted* SQLite file that SQLCipher cannot open.
+                // Checking the 16-byte plaintext header prevents wiping an encrypted DB
+                // on wrong-passphrase or transient keystore faults (SEC-D02).
+                if (!isNotADatabaseError(e) || !isPlaintextSqliteFile(context.getDatabasePath("duoshield_db"))) {
                     Log.e(TAG, "Database open failed and is NOT a legacy-plaintext upgrade — preserving the existing file (" + com.duoshield.app.util.LogRedact.error(e) + ")");
                     throw new IllegalStateException("Unable to open encrypted database", e);
                 }
 
-                Log.w(TAG, "SQLCipher could not open existing DB — deleting and recreating encrypted (BUG-D01 first-run upgrade): " + com.duoshield.app.util.LogRedact.error(e));
+                Log.w(TAG, "SQLCipher could not open legacy plaintext DB — deleting and recreating encrypted (BUG-D01 first-run upgrade): " + com.duoshield.app.util.LogRedact.error(e));
                 context.deleteDatabase("duoshield_db");
-                // Re-derive passphrase (was zeroed above)
                 byte[] p2 = DatabaseKeyProvider.getOrCreate(context);
                 SupportFactory f2 = new SupportFactory(p2);
-                java.util.Arrays.fill(p2, (byte) 0);
                 instance = buildDatabase(context.getApplicationContext(), f2);
+                instance.getOpenHelper().getWritableDatabase();
             }
         }
         return instance;
@@ -96,6 +97,22 @@ public abstract class AppDatabase extends RoomDatabase {
      * BUG-D01 upgrade is allowed to discard. SQLCipher reports this as
      * "file is not a database" / "file is encrypted or is not a database".
      */
+    private static final byte[] SQLITE_PLAINTEXT_HEADER = "SQLite format 3\0".getBytes(java.nio.charset.StandardCharsets.US_ASCII);
+
+    private static boolean isPlaintextSqliteFile(java.io.File dbFile) {
+        if (dbFile == null || !dbFile.isFile() || dbFile.length() < SQLITE_PLAINTEXT_HEADER.length) {
+            return false;
+        }
+        byte[] header = new byte[SQLITE_PLAINTEXT_HEADER.length];
+        try (java.io.FileInputStream fis = new java.io.FileInputStream(dbFile)) {
+            int read = fis.read(header);
+            return read == SQLITE_PLAINTEXT_HEADER.length
+                    && java.util.Arrays.equals(header, SQLITE_PLAINTEXT_HEADER);
+        } catch (Exception e) {
+            return false;
+        }
+    }
+
     private static boolean isNotADatabaseError(Throwable t) {
         for (Throwable c = t; c != null; c = c.getCause()) {
             String msg = c.getMessage();
@@ -444,7 +461,8 @@ public abstract class AppDatabase extends RoomDatabase {
         db.execSQL("CREATE TRIGGER IF NOT EXISTS messages_search_ai AFTER INSERT ON messages " +
                 "WHEN new.isEncrypted = 0 AND new.text IS NOT NULL AND new.text != '' " +
                 "AND new.text NOT LIKE '[Decrypting%' AND new.text != '\u26d4 Message deleted' " +
-                "BEGIN INSERT INTO message_search_fts " +
+                "BEGIN DELETE FROM message_search_fts WHERE message_id = new.id; " +
+                "INSERT INTO message_search_fts " +
                 "(message_id, conversation_id, text, sender, timestamp, media_type, starred, is_deleted) " +
                 "VALUES (new.id, new.conversationId, new.text, new.sender, new.timestamp, new.mediaType, new.starred, new.isDeleted); END");
         db.execSQL("CREATE TRIGGER IF NOT EXISTS messages_search_au AFTER UPDATE ON messages BEGIN " +

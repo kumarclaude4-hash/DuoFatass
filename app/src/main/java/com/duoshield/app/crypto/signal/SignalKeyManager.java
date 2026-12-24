@@ -734,9 +734,41 @@ public final class SignalKeyManager {
                 ids.append(pk.getId());
             }
             editor.putString(KEY_PREKEY_IDS, ids.toString());
-            editor.apply();
+            editor.commit();
         }
         Log.d(TAG, "storeNewPreKeys: persisted " + newKeys.size() + " keys locally.");
+    }
+
+    /**
+     * Rolls back a batch of newly stored pre-keys if their server upload failed,
+     * so {@link #getPreKeyCount(Context)} stays accurate and replenishment retries.
+     */
+    public static void removePreKeys(Context ctx, List<PreKeyRecord> keys) {
+        if (keys == null || keys.isEmpty()) return;
+        java.util.Set<String> toRemove = new java.util.HashSet<>();
+        for (PreKeyRecord pk : keys) {
+            toRemove.add(String.valueOf(pk.getId()));
+        }
+        synchronized (PREKEY_LOCK) {
+            SharedPreferences prefs = SecurePrefs.get(ctx);
+            SharedPreferences.Editor editor = prefs.edit();
+            for (PreKeyRecord pk : keys) {
+                editor.remove(KEY_PREKEY_PREFIX + pk.getId());
+            }
+            String idsStr = prefs.getString(KEY_PREKEY_IDS, "");
+            if (!idsStr.trim().isEmpty()) {
+                StringBuilder kept = new StringBuilder();
+                for (String part : idsStr.split(",")) {
+                    String trimmed = part.trim();
+                    if (!trimmed.isEmpty() && !toRemove.contains(trimmed)) {
+                        if (kept.length() > 0) kept.append(',');
+                        kept.append(trimmed);
+                    }
+                }
+                editor.putString(KEY_PREKEY_IDS, kept.toString());
+            }
+            editor.commit();
+        }
     }
 
     // ── Private: key generation ────────────────────────────────────────────────

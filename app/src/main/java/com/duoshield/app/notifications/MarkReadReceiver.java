@@ -15,6 +15,9 @@ public class MarkReadReceiver extends BroadcastReceiver {
 
     @Override
     public void onReceive(Context context, Intent intent) {
+        if (com.duoshield.app.security.DuressManager.isResetPending(context)) {
+            return;
+        }
         String convId = intent.getStringExtra(EXTRA_CONV_ID);
         String myUid  = intent.getStringExtra(EXTRA_MY_UID);
         if (convId != null && myUid != null) {

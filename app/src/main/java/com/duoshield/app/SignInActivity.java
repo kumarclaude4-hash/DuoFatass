@@ -74,13 +74,13 @@ public class SignInActivity extends AppCompatActivity {
         boolean wipeInProgress  = DuressManager.isResetPending(this);
         boolean signalInit      = SignalKeyManager.isInitialized(this);
 
-        Log.i(TAG, "onCreate: firebaseUser=" + (user != null ? user.getUid() : "null")
+        Log.i(TAG, "onCreate: firebaseUser=" + (user != null ? com.duoshield.app.util.LogRedact.uid(user.getUid()) : "null")
                 + "  signalInitialized=" + signalInit
                 + "  securePrefsAvailable=" + SecurePrefs.isAvailable()
                 + "  wipeInProgress=" + wipeInProgress);
 
         if (!wipeInProgress && user != null && signalInit) {
-            Log.i(TAG, "onCreate: returning user — routing directly uid=" + user.getUid());
+            Log.i(TAG, "onCreate: returning user — routing directly uid=" + com.duoshield.app.util.LogRedact.uid(user.getUid()));
             route(user.getUid());
             return;
         }
@@ -199,7 +199,7 @@ public class SignInActivity extends AppCompatActivity {
         // moment the Activity was resumed during a teardown.
         boolean wipeInProgress = DuressManager.isResetPending(this);
         if (!wipeInProgress && user != null && SignalKeyManager.isInitialized(this)) {
-            Log.i(TAG, "onStart: returning user detected — routing  uid=" + user.getUid());
+            Log.i(TAG, "onStart: returning user detected — routing uid=" + com.duoshield.app.util.LogRedact.uid(user.getUid()));
             route(user.getUid());
         }
     }

@@ -185,6 +185,7 @@
 
                 <EditText
                     android:id="@+id/etNewPin"
+                android:saveEnabled="false"
                     android:layout_width="match_parent"
                     android:layout_height="52dp"
                     android:hint="New PIN (4–6 digits)"
@@ -199,6 +200,7 @@
 
                 <EditText
                     android:id="@+id/etConfirmPin"
+                android:saveEnabled="false"
                     android:layout_width="match_parent"
                     android:layout_height="52dp"
                     android:hint="Confirm PIN"

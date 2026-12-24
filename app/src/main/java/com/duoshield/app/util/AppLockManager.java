@@ -64,8 +64,13 @@ public class AppLockManager {
     }
 
     public static void onAppBackgrounded(Context ctx) {
+        // Do not overwrite the existing background timestamp when LockScreenActivity
+        // appears over a BaseActivity — otherwise the auto sign-out clock resets.
+        if (com.duoshield.app.BaseActivity.lockScreenActive && hasBackgroundTimestamp(ctx)) {
+            return;
+        }
         ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-           .edit().putLong(KEY_LOCK_TS, System.currentTimeMillis()).apply();
+           .edit().putLong(KEY_LOCK_TS, System.currentTimeMillis()).commit();
     }
 
     /**
