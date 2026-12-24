@@ -5,20 +5,17 @@
 
 sdk.dir=/home/runner/android-sdk
 
-# ── Backblaze B2 ─────────────────────────────────────────────────────────────
-b2.key.id=
-b2.application.key=
-b2.bucket=yyush-duoshield
-b2.region=eu-central-003
+# ── Backblaze B2 (non-secret metadata only — never put B2 keys in the APK) ──
+# Optional overrides — B2_BUCKET / B2_REGION env vars take precedence,
+# defaulting to duoshield-cold / eu-central-003.
+# b2.bucket=duoshield-cold
+# b2.region=eu-central-003
 
 # ── Cloudflare Worker (tiered storage: R2 hot → B2 cold) ─────────────────────
 # Deploy the Worker in the /worker directory (see worker/README.md), then paste
-# the Workers.dev URL here.  When set, ALL media uploads/downloads/deletes go
-# through the Worker — no B2 credentials are needed on the device.
-# Leave blank to fall back to the existing push-server presign path.
+# the Workers.dev URL here. Media access uses short-lived per-object capability
+# tokens minted by the push server — never place WORKER_SECRET in local.properties.
 worker.url=https://duoshield-storage.kumarclaude4.workers.dev
-# Shared auth token — must match the WORKER_SECRET set via `wrangler secret put WORKER_SECRET`
-worker.secret=
 
 # ── Push relay server ─────────────────────────────────────────────────────────
 push.server.url=https://duofat.onrender.com

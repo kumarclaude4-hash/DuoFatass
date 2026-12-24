@@ -121,8 +121,8 @@ public class AppLockManager {
      * biometric just provides a faster path to unlock.
      */
     public static boolean shouldLock(Context ctx) {
-        // Require PIN — biometric is auth method, not lock trigger (Bug 9 fix)
-        if (!PinManager.hasPinSet(ctx)) return false;
+        // Require an account or device PIN — biometric is auth method, not lock trigger (Bug 9 fix)
+        if (!PinManager.hasAnyStoredPin(ctx)) return false;
         SharedPreferences prefs = ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE);
         long bgTs = prefs.getLong(KEY_LOCK_TS, 0);
         if (bgTs == 0) return false;

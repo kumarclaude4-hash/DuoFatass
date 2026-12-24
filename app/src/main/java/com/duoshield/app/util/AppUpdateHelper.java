@@ -215,7 +215,7 @@ public final class AppUpdateHelper {
                     while ((n = in.read(buffer)) != -1) {
                         fos.write(buffer, 0, n);
                         read += n;
-                        int percent = total > 0 ? Math.min(99, (read * 100) / total) : -1;
+                        int percent = total > 0 ? (int) Math.min(99L, (read * 100L) / total) : -1;
                         if (percent != last) {
                             last = percent;
                             int progress = percent;

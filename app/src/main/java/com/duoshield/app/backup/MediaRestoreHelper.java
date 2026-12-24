@@ -76,21 +76,29 @@ public final class MediaRestoreHelper {
                                      ProgressCallback callback) {
         if (ctx == null || messages == null || messages.isEmpty()) return;
 
-        ExecutorService pool      = Executors.newFixedThreadPool(MAX_THREADS);
-        AtomicInteger   done      = new AtomicInteger(0);
-        int             submitted = 0;
-
+        java.util.List<Message> b2Messages = new java.util.ArrayList<>();
         for (Message msg : messages) {
             String mediaUrl = msg.getMediaUrl();
             String mediaKey = msg.getMediaKey();
-
             if (!B2StorageHelper.isB2Path(mediaUrl)) continue;
             if (mediaKey == null || mediaKey.isEmpty()) continue;
+            b2Messages.add(msg);
+        }
 
-            final String path      = mediaUrl;
-            final String key       = mediaKey;
-            final int    finalTotal = submitted + 1; // updated after loop via wrapper
+        if (b2Messages.isEmpty()) {
+            Log.d(TAG, "No B2 media to pre-cache.");
+            return;
+        }
 
+        final int total = b2Messages.size();
+        if (callback != null) callback.onProgress(0, total);
+
+        ExecutorService pool = Executors.newFixedThreadPool(MAX_THREADS);
+        AtomicInteger   done = new AtomicInteger(0);
+
+        for (Message msg : b2Messages) {
+            final String path = msg.getMediaUrl();
+            final String key  = msg.getMediaKey();
             pool.submit(() -> {
                 try {
                     B2StorageHelper.preCacheSync(ctx, path, key);
@@ -98,20 +106,10 @@ public final class MediaRestoreHelper {
                     Log.w(TAG, "preCacheMedia: failed for " + com.duoshield.app.util.LogRedact.metadata(path) + " (" + com.duoshield.app.util.LogRedact.error(e) + ")");
                 } finally {
                     int d = done.incrementAndGet();
-                    if (callback != null) callback.onProgress(d, 0); // total patched below
+                    if (callback != null) callback.onProgress(d, total);
                 }
             });
-            submitted++;
         }
-
-        if (submitted == 0) {
-            Log.d(TAG, "No B2 media to pre-cache.");
-            return;
-        }
-
-        // Now that we know the real total, report initial state
-        final int total = submitted;
-        if (callback != null) callback.onProgress(0, total);
 
         // Re-wrap with correct total: replace the 0 sentinel in the lambda above
         // by resetting and using a second AtomicInteger that holds the total.

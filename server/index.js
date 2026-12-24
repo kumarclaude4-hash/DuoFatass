@@ -396,13 +396,30 @@ const waitlistIpHits = new Map();
 const WAITLIST_POLL_WINDOW_MS = 15 * 60 * 1000;
 const WAITLIST_POLL_MAX_HITS  = 60;
 const waitlistPollHits = new Map();
+const LINK_PREVIEW_IMAGE_WINDOW_MS = 5 * 60 * 1000;
+const LINK_PREVIEW_IMAGE_MAX_HITS  = 120;
+const linkPreviewImageHits = new Map();
+const MAX_RATE_LIMIT_MAP_ENTRIES = 50_000;
 
-setInterval(() => {
-  const cutoff = Date.now() - WAITLIST_IP_WINDOW_MS;
-  for (const [ip, rec] of waitlistIpHits) {
-    if (rec.windowStart < cutoff) waitlistIpHits.delete(ip);
+function pruneAndCapRateMap(map, windowMs, now) {
+  const cutoff = now - windowMs;
+  for (const [k, rec] of map) {
+    if (rec.windowStart < cutoff) map.delete(k);
   }
-}, 30 * 60 * 1000);
+  while (map.size >= MAX_RATE_LIMIT_MAP_ENTRIES) {
+    const oldest = map.keys().next().value;
+    if (oldest === undefined) break;
+    map.delete(oldest);
+  }
+}
+
+const waitlistCleanupTimer = setInterval(() => {
+  const now = Date.now();
+  pruneAndCapRateMap(waitlistIpHits, WAITLIST_IP_WINDOW_MS, now);
+  pruneAndCapRateMap(waitlistPollHits, WAITLIST_POLL_WINDOW_MS, now);
+  pruneAndCapRateMap(linkPreviewImageHits, LINK_PREVIEW_IMAGE_WINDOW_MS, now);
+}, 15 * 60 * 1000);
+if (typeof waitlistCleanupTimer.unref === "function") waitlistCleanupTimer.unref();
 
 // S04-M1: key by pure.normalizeIpForRateLimit(ip), not the raw ip, so every
 // address within an attacker's own delegated IPv6 /64 shares one bucket
@@ -426,10 +443,29 @@ function checkWaitlistPollRateLimit(ip) {
   const now = Date.now();
   const rec = waitlistPollHits.get(key);
   if (!rec || now - rec.windowStart >= WAITLIST_POLL_WINDOW_MS) {
+    if (waitlistPollHits.size >= MAX_RATE_LIMIT_MAP_ENTRIES && !waitlistPollHits.has(key)) {
+      pruneAndCapRateMap(waitlistPollHits, WAITLIST_POLL_WINDOW_MS, now);
+    }
     waitlistPollHits.set(key, { count: 1, windowStart: now });
     return true;
   }
   if (rec.count >= WAITLIST_POLL_MAX_HITS) return false;
+  rec.count++;
+  return true;
+}
+
+function checkLinkPreviewImageRateLimit(ip) {
+  const key = pure.normalizeIpForRateLimit(ip);
+  const now = Date.now();
+  const rec = linkPreviewImageHits.get(key);
+  if (!rec || now - rec.windowStart >= LINK_PREVIEW_IMAGE_WINDOW_MS) {
+    if (linkPreviewImageHits.size >= MAX_RATE_LIMIT_MAP_ENTRIES && !linkPreviewImageHits.has(key)) {
+      pruneAndCapRateMap(linkPreviewImageHits, LINK_PREVIEW_IMAGE_WINDOW_MS, now);
+    }
+    linkPreviewImageHits.set(key, { count: 1, windowStart: now });
+    return true;
+  }
+  if (rec.count >= LINK_PREVIEW_IMAGE_MAX_HITS) return false;
   rec.count++;
   return true;
 }
@@ -1053,7 +1089,8 @@ async function requireAdminAuth(req, res) {
     // Logged so an unexpected mass-401 (e.g. the in-memory session map was
     // wiped by a restart between login and this call) is visible in Render
     // logs instead of silently bouncing the browser back to the login gate.
-    console.warn(`admin api: 401 ip=${ip} path=${req.url} hasCookie=${Boolean(getCookie(req, "duoshield_admin_session"))} reason=${sessionCheck.reason}`);
+    const safePath = String(req.url || "").split("?")[0].slice(0, 120);
+    console.warn(`admin api: 401 ip=${ipTag(ip)} path=${safePath} hasCookie=${Boolean(getCookie(req, "duoshield_admin_session"))} reason=${sessionCheck.reason}`);
     auditAdminEvent("admin_api_unauthorized", req, {
       path: String(req.url).slice(0, 200),
       // Distinguishes "expired/wiped session" from "someone is guessing the
@@ -1077,8 +1114,24 @@ async function requireAdminAuth(req, res) {
 process.on("unhandledRejection", (reason) => {
   console.error("Unhandled promise rejection:", reason instanceof Error ? reason.message : reason);
 });
+let shuttingDown = false;
+function gracefulShutdown(signal, exitCode = 0) {
+  if (shuttingDown) return;
+  shuttingDown = true;
+  console.log(`Received ${signal}, shutting down gracefully...`);
+  const forceTimer = setTimeout(() => process.exit(exitCode), 10_000);
+  if (typeof forceTimer.unref === "function") forceTimer.unref();
+  if (typeof server !== "undefined" && server && typeof server.close === "function") {
+    server.close(() => process.exit(exitCode));
+  } else {
+    process.exit(exitCode);
+  }
+}
+process.on("SIGTERM", () => gracefulShutdown("SIGTERM", 0));
+process.on("SIGINT", () => gracefulShutdown("SIGINT", 0));
 process.on("uncaughtException", (err) => {
-  console.error("Uncaught exception:", err.message, "\n", err.stack);
+  console.error("Uncaught exception:", err && err.message ? err.message : err, "\n", err && err.stack ? err.stack : "");
+  gracefulShutdown("uncaughtException", 1);
 });
 
 // S04-M3: how many trusted proxy hops sit in front of this server and are
@@ -1361,23 +1414,40 @@ async function fetchFollowingSafeRedirects(targetUrl, { headers, timeoutMs, maxR
 // Prevents DoS via oversized request bodies. 64 KB is plenty for all valid
 // JSON payloads; media goes to B2 directly via presigned URLs, never here.
 const MAX_BODY_BYTES = 64 * 1024; // 64 KB
+const MAX_SEALED_RELAY_BODY_BYTES = 160 * 1024; // 160 KB (100 KB envelope + 32 KB thumb + JSON overhead)
 
-function readBody(req, res) {
+function maxBodyBytesForRequest(req) {
+  const path = req && typeof req.url === "string" ? req.url : "";
+  return (req && req.method === "POST" && path === "/sealed-relay")
+    ? MAX_SEALED_RELAY_BODY_BYTES
+    : MAX_BODY_BYTES;
+}
+
+function readBody(req, res, limitBytes = maxBodyBytesForRequest(req)) {
   return new Promise((resolve, reject) => {
-    let body = "";
+    const chunks = [];
     let bytes = 0;
+    let tooLarge = false;
     req.on("data", (chunk) => {
-      bytes += chunk.length;
-      if (bytes > MAX_BODY_BYTES) {
-        res.writeHead(413, { "Content-Type": "text/plain" });
-        res.end("Request body too large");
+      if (tooLarge) return;
+      const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+      bytes += buf.length;
+      if (bytes > limitBytes) {
+        tooLarge = true;
+        if (!res.headersSent) {
+          res.writeHead(413, { "Content-Type": "text/plain" });
+          res.end("Request body too large");
+        }
         req.destroy();
         reject(new Error("body_too_large"));
         return;
       }
-      body += chunk;
+      chunks.push(buf);
     });
-    req.on("end", () => resolve(body));
+    req.on("end", () => {
+      if (tooLarge) return;
+      resolve(Buffer.concat(chunks, bytes).toString("utf8"));
+    });
     req.on("error", reject);
   });
 }
@@ -1400,32 +1470,52 @@ function readBody(req, res) {
 // Calls onComplete(body) only when the body stayed within the limit;
 // otherwise the 413 response is already sent and onComplete is not called.
 function collectBody(req, res, onComplete) {
-  let body = "";
+  const chunks = [];
   // S02-L4/S04-L1: the cap was `body.length > MAX_BODY_BYTES`, i.e. the JS
   // string's UTF-16 code-unit count, not the wire byte count. `chunk` arrives
   // as a Buffer (no setEncoding() is ever called on `req`, deliberately — see
-  // note below), and `body += chunk` coerces it via `chunk.toString("utf8")`.
+  // note below). Collect raw Buffer chunks and decode once on `end` so
+  // multi-byte UTF-8 sequences split across chunks are never corrupted.
   // A 4-byte UTF-8 sequence (e.g. many emoji) decodes to 2 UTF-16 code units,
   // so `body.length` undercounts true bytes by up to 2x — an attacker sending
   // such bodies could push roughly double MAX_BODY_BYTES onto the heap before
   // this check ever tripped. Track true byte length from the Buffer directly,
   // matching the (already-correct) pattern in readBody() above.
+  const limitBytes = maxBodyBytesForRequest(req);
   let bytes = 0;
   let tooLarge = false;
   req.on("data", (chunk) => {
     if (tooLarge) return;
-    bytes += chunk.length;
-    body += chunk;
-    if (bytes > MAX_BODY_BYTES) {
+    const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+    bytes += buf.length;
+    if (bytes > limitBytes) {
       tooLarge = true;
-      res.writeHead(413, { "Content-Type": "text/plain" });
-      res.end("Request body too large");
+      if (!res.headersSent) {
+        res.writeHead(413, { "Content-Type": "text/plain" });
+        res.end("Request body too large");
+      }
       req.destroy();
+      return;
+    }
+    chunks.push(buf);
+  });
+  req.on("error", () => {
+    tooLarge = true;
+    if (!res.headersSent) {
+      res.writeHead(400, { "Content-Type": "text/plain" });
+      res.end("Bad request");
     }
   });
   req.on("end", () => {
     if (tooLarge) return;
-    onComplete(body);
+    const body = Buffer.concat(chunks, bytes).toString("utf8");
+    Promise.resolve(onComplete(body)).catch((err) => {
+      console.error("collectBody handler error:", err && err.message ? err.message : err);
+      if (!res.headersSent) {
+        res.writeHead(500, { "Content-Type": "text/plain" });
+        res.end("Internal server error");
+      }
+    });
   });
 }
 
@@ -1444,11 +1534,20 @@ function collectBody(req, res, onComplete) {
 // read.
 function requireAdminAuthThenBody(req, res, onBody) {
   (async () => {
-    if (!(await requireAdminAuth(req, res))) {
+    try {
+      if (!(await requireAdminAuth(req, res))) {
+        req.destroy();
+        return;
+      }
+      collectBody(req, res, onBody);
+    } catch (err) {
+      console.error("requireAdminAuthThenBody error:", err && err.message ? err.message : err);
+      if (!res.headersSent) {
+        res.writeHead(503, { "Content-Type": "text/plain" });
+        res.end("Admin authentication service unavailable");
+      }
       req.destroy();
-      return;
     }
-    collectBody(req, res, onBody);
   })();
 }
 
@@ -2442,7 +2541,7 @@ const server = http.createServer((req, res) => {
   // Reject oversized bodies before any routing (DoS guard).
   // Content-Length may be absent (chunked), so also enforce via readBody().
   const declaredLength = parseInt(req.headers["content-length"] || "0", 10);
-  if (declaredLength > MAX_BODY_BYTES) {
+  if (declaredLength > maxBodyBytesForRequest(req)) {
     res.writeHead(413, { "Content-Type": "text/plain" });
     res.end("Request body too large");
     return;
@@ -3730,6 +3829,12 @@ const server = http.createServer((req, res) => {
   if (req.method === "GET" && req.url.startsWith(`${imageProxy.PROXY_PATH}?`)) {
     (async () => {
       try {
+        const clientIp = getClientIp(req);
+        if (!checkLinkPreviewImageRateLimit(clientIp)) {
+          res.writeHead(429, { "Content-Type": "text/plain" });
+          res.end("Too many requests");
+          return;
+        }
         const query = new URL(req.url, "http://localhost").searchParams;
         const verdict = imageProxy.verifyImageUrl(query, LINK_PREVIEW_PROXY_SECRET);
         if (!verdict.ok) {
@@ -3944,7 +4049,7 @@ const server = http.createServer((req, res) => {
               // internal-network URL — reject anything that isn't http(s):.
               const rawImageUrl = ogI[1].trim();
               try {
-                const imageUrlParsed = new URL(rawImageUrl, targetUrl); // resolve relative URLs
+                const imageUrlParsed = new URL(rawImageUrl, finalUrl || targetUrl); // resolve relative URLs against final post-redirect URL
                 // S04-H3: returning imageUrlParsed.href directly is what leaked
                 // the RECIPIENT's IP and a covert read-receipt to the linked
                 // host �� MessageAdapter.java hands preview.imageUrl straight to
@@ -4338,7 +4443,7 @@ const server = http.createServer((req, res) => {
         res.end();
       };
       if (await adminIpLocked(ip)) {
-        console.warn(`admin login: locked out ip=${ip}`);
+        console.warn(`admin login: locked out ip=${ipTag(ip)}`);
         // S05-H3: the login gate is the event an investigator cares about most,
         // and until this call existed it was recorded ONLY in Render's rolling
         // console. Every branch below writes durably for the same reason.
@@ -4354,7 +4459,7 @@ const server = http.createServer((req, res) => {
       }
       if (!supplied || !safeTokenEqual(supplied, ADMIN_TOKEN)) {
         await recordAdminAuthFailure(ip);
-        console.warn(`admin login: invalid token ip=${ip} suppliedLen=${supplied.length}`);
+        console.warn(`admin login: invalid token ip=${ipTag(ip)} suppliedLen=${supplied.length}`);
         // suppliedLength (not the token) distinguishes a fat-fingered operator
         // from a scripted guesser walking a wordlist. The secret itself is never
         // written to the audit log: a durable copy of a live credential would
@@ -4400,7 +4505,7 @@ const server = http.createServer((req, res) => {
         res.end("Admin session service unavailable; retry sign-in");
         return;
       }
-      console.log(`admin login: success ip=${ip}`);
+      console.log(`admin login: success ip=${ipTag(ip)}`);
       // Success is audited as deliberately as failure: "nobody failed" is not
       // the same as "nobody got in", and only this row can answer the latter.
       auditAdminEvent("admin_login_succeeded", req);

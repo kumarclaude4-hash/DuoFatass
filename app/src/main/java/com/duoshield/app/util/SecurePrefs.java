@@ -251,8 +251,11 @@ public class SecurePrefs {
                 Log.d(TAG, "ESP tier 1b (StrongBox) unavailable for " + fileName + ": "
                         + eSb.getClass().getSimpleName());
                 // A failed attempt can leave a half-created alias behind, which would
-                // then poison tier 2. Clear it before falling through.
-                deleteMasterKeyAlias("post-StrongBox-failure");
+                // then poison tier 2. Only clear the shared master key alias when
+                // opening the primary file; never destroy it for secondary files.
+                if (FILE_NAME.equals(fileName)) {
+                    deleteMasterKeyAlias("post-StrongBox-failure");
+                }
             }
         }
 
@@ -269,9 +272,11 @@ public class SecurePrefs {
                     + e2.getClass().getSimpleName() + ": " + com.duoshield.app.util.LogRedact.error(e2));
         }
 
-        // ── Tier 3: delete corrupted alias + retry ────────────────────────────
+        // ── Tier 3: delete corrupted alias + retry (primary file only) ────────
         try {
-            deleteMasterKeyAlias("corrupted-alias-recovery");
+            if (FILE_NAME.equals(fileName)) {
+                deleteMasterKeyAlias("corrupted-alias-recovery");
+            }
             SharedPreferences sp = buildWithExplicitSpec(appCtx, fileName, false);
             Log.i(TAG, "ESP ready (tier 3 — alias cleared + software spec) for " + fileName + ".");
             return finish(appCtx, fileName, sp, SecurityTier.SOFTWARE);

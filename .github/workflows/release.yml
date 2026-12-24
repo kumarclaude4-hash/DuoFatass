@@ -292,7 +292,7 @@ jobs:
             echo '```'
             echo "SHA-256: ${CERT_SHA}"
             echo '```'
-            echo "Verify a download with `apksigner verify --print-certs <file>.apk` and confirm this digest matches."
+            echo 'Verify a download with `apksigner verify --print-certs <file>.apk` and confirm this digest matches.'
           } >> release-verify.md
 
           echo "apk_dir=${APK_DIR}" >> $GITHUB_OUTPUT
@@ -400,6 +400,12 @@ jobs:
       # certificate digest produced above can be interpolated verbatim, without
       # passing untrusted-looking multi-line content through YAML quoting.
       - name: Compose release body
+        env:
+          REL_REPO: ${{ github.repository }}
+          REL_SHA: ${{ github.sha }}
+          REL_REF_NAME: ${{ github.ref_name }}
+          REL_RUN_ID: ${{ github.run_id }}
+          REL_SERVER_URL: ${{ github.server_url }}
         run: |
           set -u
           cat > release-verify-body.md <<'EOF'
@@ -440,7 +446,8 @@ jobs:
           {
             echo ""
             echo "---"
-            echo "Built from commit \`${{ github.sha }}\` on \`${{ github.ref_name }}\` by workflow run [\`${{ github.run_id }}\`](${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }})."
+            printf 'Built from commit `%s` on `%s` by workflow run [`%s`](%s/%s/actions/runs/%s).\n' \
+              "$REL_SHA" "$REL_REF_NAME" "$REL_RUN_ID" "$REL_SERVER_URL" "$REL_REPO" "$REL_RUN_ID"
           } >> release-verify-body.md
 
           echo "----- release body -----"

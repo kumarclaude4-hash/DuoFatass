@@ -344,12 +344,19 @@ public final class B2StorageHelper {
      *         equals {@code conversationId}.
      */
     public static boolean isOwnedB2Path(String b2Path, String conversationId) {
-        if (!isB2Path(b2Path) || conversationId == null) return false;
-        // Object key after the "b2:" prefix: "media/<convId>/..." or "voice/<convId>/..."
+        if (!isB2Path(b2Path) || conversationId == null || conversationId.isEmpty()) return false;
+        // Object key after the "b2:" prefix: "media/<convId>/<filename>" or "voice/<convId>/<filename>"
         String objectKey = toObjectKey(b2Path);
         String[] parts = objectKey.split("/", 3);
-        // parts[0] = "media" or "voice", parts[1] = conversationId, parts[2] = filename
-        return parts.length >= 2 && conversationId.equals(parts[1]);
+        if (parts.length != 3) return false;
+        if (!"media".equals(parts[0]) && !"voice".equals(parts[0])) return false;
+        if (!conversationId.equals(parts[1])) return false;
+        String fileName = parts[2];
+        if (fileName.isEmpty() || fileName.contains("..") || fileName.contains("/")
+                || fileName.contains("\\") || fileName.contains("%")) {
+            return false;
+        }
+        return true;
     }
 
     /** Strips the "b2:" prefix to get the raw S3 object key. */

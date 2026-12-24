@@ -25,18 +25,35 @@ const NONCE_TTL_MS = 5 * 60 * 1000; // 5 minutes — generous enough for a mobil
                                      // client to sign and round-trip, short enough
                                      // to bound replay risk if a nonce ever leaked.
 const NONCE_BYTES = 32;
+const DEFAULT_MAX_ENTRIES = 50_000;
 
-function createChallengeStore({ ttlMs = NONCE_TTL_MS, now = Date.now } = {}) {
+function createChallengeStore({ ttlMs = NONCE_TTL_MS, now = Date.now, maxEntries = DEFAULT_MAX_ENTRIES } = {}) {
   // userId -> { nonceHex, expiresAt }
   const store = new Map();
+
+  function pruneExpired(t) {
+    for (const [k, entry] of store) {
+      if (entry.expiresAt <= t) store.delete(k);
+    }
+  }
 
   return {
     // Issues a fresh nonce for userId, replacing any prior unconsumed nonce for
     // the same userId (only the most recent challenge is ever valid — prevents a
     // client from accumulating multiple valid nonces to spend later).
     issue(userId) {
+      const t = now();
+      if (store.size >= maxEntries && !store.has(userId)) {
+        pruneExpired(t);
+        while (store.size >= maxEntries) {
+          const oldestKey = store.keys().next().value;
+          if (oldestKey === undefined) break;
+          store.delete(oldestKey);
+        }
+      }
       const nonceHex = crypto.randomBytes(NONCE_BYTES).toString("hex");
-      store.set(userId, { nonceHex, expiresAt: now() + ttlMs });
+      store.delete(userId); // refresh insertion order
+      store.set(userId, { nonceHex, expiresAt: t + ttlMs });
       return nonceHex;
     },
 

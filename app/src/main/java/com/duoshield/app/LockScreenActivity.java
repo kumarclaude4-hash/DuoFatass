@@ -90,8 +90,8 @@ public class LockScreenActivity extends AppCompatActivity {
         fingerprintScanView = findViewById(R.id.fingerprintScanView);
         ivLockShield        = findViewById(R.id.ivLockShield);
 
-        // If no PIN has been set yet, skip lock entirely
-        if (!PinManager.hasPinSet(this)) {
+        // If no account PIN, device PIN, or persisted offline account PIN is set, skip lock
+        if (!PinManager.hasAnyStoredPin(this)) {
             AppLockManager.onAppForegrounded(this);
             finish();
             return;
@@ -246,7 +246,14 @@ public class LockScreenActivity extends AppCompatActivity {
             // an observable timing side-channel that could tip off an attacker watching
             // for exactly this kind of asymmetry.
             boolean duress  = DuressManager.isDuressPin(this, entered);
-            boolean real    = PinManager.verifyPin(this, entered);
+            boolean real;
+            if (PinManager.hasPinSet(this)) {
+                real = PinManager.verifyPin(this, entered);
+            } else if (PinManager.hasDevicePinSet(this)) {
+                real = PinManager.verifyDevicePin(this, entered);
+            } else {
+                real = PinManager.verifyStoredAccountPinOffline(this, entered);
+            }
             boolean correct = real;
 
             // Defense in depth: if the entered code somehow matches BOTH slots, treat

@@ -147,12 +147,22 @@ function createAdminLockoutStore({
   // like the one below cannot itself be interleaved by another request's
   // JS) — see module doc above for why this is an accepted, pre-existing
   // degraded path, not a regression introduced by this fix.
+  const MAX_LOCAL_FAILS = 10_000;
   const localFails = new Map(); // key -> { count, windowStart }
+
+  function pruneLocalFails(t) {
+    for (const [k, rec] of localFails) {
+      if (t - rec.windowStart >= windowMs) localFails.delete(k);
+    }
+  }
 
   function localIsLocked(key) {
     const rec = localFails.get(key);
     if (!rec) return false;
-    if (now() - rec.windowStart >= windowMs) return false;
+    if (now() - rec.windowStart >= windowMs) {
+      localFails.delete(key);
+      return false;
+    }
     return rec.count >= maxFails;
   }
 
@@ -160,6 +170,15 @@ function createAdminLockoutStore({
     const t = now();
     const rec = localFails.get(key);
     if (!rec || t - rec.windowStart >= windowMs) {
+      if (localFails.size >= MAX_LOCAL_FAILS && !localFails.has(key)) {
+        pruneLocalFails(t);
+        while (localFails.size >= MAX_LOCAL_FAILS) {
+          const oldestKey = localFails.keys().next().value;
+          if (oldestKey === undefined) break;
+          localFails.delete(oldestKey);
+        }
+      }
+      localFails.delete(key);
       localFails.set(key, { count: 1, windowStart: t });
     } else {
       rec.count += 1;

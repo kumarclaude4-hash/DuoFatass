@@ -635,23 +635,25 @@ public final class SignalKeyManager {
      * invoked. If the pool has dropped below the replenishment threshold it will
      * automatically generate and upload a fresh batch in the background.
      */
+    private static final Object PREKEY_LOCK = new Object();
+
     public static void consumePreKey(Context ctx, int id) {
-        SharedPreferences prefs = SecurePrefs.get(ctx);
-        String idsStr = prefs.getString(KEY_PREKEY_IDS, "");
-
-        // Remove the individual key
-        prefs.edit().remove(KEY_PREKEY_PREFIX + id).apply();
-
-        // Remove the ID from the master list
-        if (!idsStr.isEmpty()) {
-            StringBuilder remaining = new StringBuilder();
-            for (String part : idsStr.split(",")) {
-                if (!part.trim().equals(String.valueOf(id))) {
-                    if (remaining.length() > 0) remaining.append(',');
-                    remaining.append(part.trim());
+        synchronized (PREKEY_LOCK) {
+            SharedPreferences prefs = SecurePrefs.get(ctx);
+            String idsStr = prefs.getString(KEY_PREKEY_IDS, "");
+            SharedPreferences.Editor ed = prefs.edit().remove(KEY_PREKEY_PREFIX + id);
+            if (!idsStr.isEmpty()) {
+                StringBuilder remaining = new StringBuilder();
+                for (String part : idsStr.split(",")) {
+                    String trimmed = part.trim();
+                    if (!trimmed.isEmpty() && !trimmed.equals(String.valueOf(id))) {
+                        if (remaining.length() > 0) remaining.append(',');
+                        remaining.append(trimmed);
+                    }
                 }
+                ed.putString(KEY_PREKEY_IDS, remaining.toString());
             }
-            prefs.edit().putString(KEY_PREKEY_IDS, remaining.toString()).apply();
+            ed.commit();
         }
         Log.d(TAG, "One-time pre-key #" + id + " consumed and removed from local store.");
 

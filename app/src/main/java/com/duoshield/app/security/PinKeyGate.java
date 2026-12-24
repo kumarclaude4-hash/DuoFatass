@@ -284,10 +284,12 @@ public final class PinKeyGate {
                         "Keystore layer failed to decrypt: " + e.getClass().getSimpleName(), e);
             }
 
-            // Inner layer: the PIN. A tag failure here — and only here — means
-            // the PIN was wrong.
+            // Inner layer: the PIN. Missing/corrupt salt is a gate-storage failure
+            // (never overwrite the stored salt on unwrap); a tag failure after
+            // reading a valid salt means the PIN was wrong.
+            byte[] salt = readSaltOrThrow(sp);
             try {
-                return gcmDecrypt(derivePinKey(pin, readOrCreateSalt(sp)), pinLayer);
+                return gcmDecrypt(derivePinKey(pin, salt), pinLayer);
             } catch (Exception e) {
                 throw new WrongPinException("Incorrect PIN (authenticated decryption failed).");
             }
@@ -445,6 +447,23 @@ public final class PinKeyGate {
 
     // ── Crypto helpers ───────────────────────────────────────────────────────
 
+    private static byte[] readSaltOrThrow(SharedPreferences sp) throws GateUnavailableException {
+        String existing = sp.getString(KEY_SALT, null);
+        if (existing == null) {
+            throw new GateUnavailableException("Stored PBKDF2 salt is missing.");
+        }
+        byte[] s;
+        try {
+            s = Base64.decode(existing, Base64.NO_WRAP);
+        } catch (IllegalArgumentException e) {
+            throw new GateUnavailableException("Stored PBKDF2 salt is malformed.", e);
+        }
+        if (s.length != SALT_BYTES) {
+            throw new GateUnavailableException("Stored PBKDF2 salt has invalid length.");
+        }
+        return s;
+    }
+
     private static byte[] readOrCreateSalt(SharedPreferences sp) {
         String existing = sp.getString(KEY_SALT, null);
         if (existing != null) {
@@ -461,13 +480,17 @@ public final class PinKeyGate {
     }
 
     private static SecretKey derivePinKey(String pin, byte[] salt) throws Exception {
-        KeySpec spec = new PBEKeySpec(pin.toCharArray(), salt, ITERATIONS, DERIVED_KEY_BITS);
-        byte[] derived = SecretKeyFactory.getInstance("PBKDF2WithHmacSHA256")
-                .generateSecret(spec).getEncoded();
+        char[] chars = pin.toCharArray();
+        PBEKeySpec spec = new PBEKeySpec(chars, salt, ITERATIONS, DERIVED_KEY_BITS);
+        byte[] derived = null;
         try {
+            derived = SecretKeyFactory.getInstance("PBKDF2WithHmacSHA256")
+                    .generateSecret(spec).getEncoded();
             return new SecretKeySpec(derived, "AES");
         } finally {
-            Arrays.fill(derived, (byte) 0);
+            spec.clearPassword();
+            Arrays.fill(chars, '\0');
+            if (derived != null) Arrays.fill(derived, (byte) 0);
         }
     }
 

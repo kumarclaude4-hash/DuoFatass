@@ -117,6 +117,26 @@ public class TurnCredentialCache {
     }
 
     /** Returns true if credentials are present and younger than {@link #TTL_MS}. */
+    /** Wipes in-memory and on-disk cached TURN credentials (e.g. on sign-out or wipe). */
+    public static synchronized void clear(Context context) {
+        TurnCredentialCache cache = get();
+        cache.urls = null;
+        cache.username = null;
+        cache.credential = null;
+        cache.fetchedAtMs = 0L;
+        try {
+            if (cache.prefs != null) {
+                cache.prefs.edit().clear().commit();
+            } else if (context != null) {
+                context.getApplicationContext()
+                        .getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                        .edit().clear().commit();
+            }
+        } catch (Exception e) {
+            Log.w(TAG, "Failed to clear TURN cache prefs: " + com.duoshield.app.util.LogRedact.error(e));
+        }
+    }
+
     public synchronized boolean isValid() {
         return urls != null && username != null && credential != null
                 && (System.currentTimeMillis() - fetchedAtMs) < TTL_MS;

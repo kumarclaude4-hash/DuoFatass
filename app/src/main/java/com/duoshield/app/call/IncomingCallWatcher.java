@@ -167,7 +167,7 @@ public class IncomingCallWatcher {
                 live != null && live.isActive(),
                 live != null ? live.callId() : null,
                 callId)) {
-            Log.i(TAG, "Auto-rejecting incoming call " + callId + " — already in active call");
+            Log.i(TAG, "Auto-rejecting incoming call " + com.duoshield.app.util.LogRedact.metadata(callId) + " — already in active call");
             new CallSignalRepository(context).writeBusy(callId);
             notifyMissedWhileBusy(callerId, callId);
             return;

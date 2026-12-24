@@ -73,6 +73,8 @@ if [ -z "${KEYSTORE_BASE64:-}" ]; then
   exit 0
 fi
 
+trap 'rm -f "$ROOT/app/duoshield-release.keystore"' EXIT
+umask 077
 python3 - << 'PY'
 import os, base64, sys
 ks = os.environ.get("KEYSTORE_BASE64", "")

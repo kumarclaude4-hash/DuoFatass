@@ -171,23 +171,3 @@ The three-attempt/15-minute behavior is unchanged. S06-H5 remains Partial pendin
 independent residual review and later feature-complete device acceptance. Do not treat
 the merged code change as final finding closure or production sign-off.
 
-
-## Current engineering PR — S06-H5 durable throttle (2026-11-13)
-
-[PR #299](https://github.com/kumarclaude4-hash/DuoFatass/pull/299) merged as `be7c0e7ee8eee1289da5fd4af9b84183998781b5`.
-Its exact-head CI passed 10/10 and Security passed 3/3; post-merge main CI and Security
-also passed 10/10 and 3/3. The helper rejects non-durable storage before candidate
-inspection; the NONE-tier regression proves ephemeral storage cannot consume or grant
-an attempt. This preserves the existing three-attempt policy. S06-H5 remains Partial
-pending independent side-channel and later feature-complete device acceptance.
-
-
-## PR #300 documentation merge — current main checkpoint (2026-11-14)
-
-PR #300 merged as `4c4a4a8d0055277eaf1f7b6ba601b507225f1428`. This merge only reconciles the repository handoff;
-it does not change the latest application-code merge (PR #299) or any acceptance
-decision. Exact-head CI [43469709473](https://github.com/kumarclaude4-hash/DuoFatass/actions/runs/43469709473)
-passed 10/10 and Security [43469709660](https://github.com/kumarclaude4-hash/DuoFatass/actions/runs/43469709660)
-passed 3/3. Post-merge main CI [43536557072](https://github.com/kumarclaude4-hash/DuoFatass/actions/runs/43536557072)
-and Security [43536557050](https://github.com/kumarclaude4-hash/DuoFatass/actions/runs/43536557050)
-were running at this checkpoint. Keep `FINAL_SIGNOFF.md` PENDING.
