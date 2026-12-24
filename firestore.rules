@@ -45,7 +45,8 @@ service cloud.firestore {
                         || (request.resource.data.photoUrl is string
                             && request.resource.data.photoUrl.size() <= 2000))
                     && (!('platform' in request.resource.data)
-                        || request.resource.data.platform is string);
+                        || (request.resource.data.platform is string
+                            && request.resource.data.platform.size() <= 64));
       allow delete: if request.auth != null && request.auth.uid == uid
                     && accountNotLocked(uid);
 
@@ -84,7 +85,8 @@ service cloud.firestore {
                     && request.resource.data.fcmToken.size() > 0
                     && request.resource.data.fcmToken.size() <= 4096
                     && (!('platform' in request.resource.data)
-                        || request.resource.data.platform is string);
+                        || (request.resource.data.platform is string
+                            && request.resource.data.platform.size() <= 64));
         // A device may retire its own registration on logout/unregister.
         allow delete: if request.auth != null && request.auth.uid == uid
                     && accountNotLocked(uid);

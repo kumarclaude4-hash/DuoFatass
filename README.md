@@ -14,7 +14,7 @@ No servers read your messages. No metadata sold. No backdoors.
 [![Platform](https://img.shields.io/badge/Platform-Android-3DDC84?style=flat-square&logo=android&logoColor=white)](https://developer.android.com)
 [![Min SDK](https://img.shields.io/badge/Min%20SDK-26%20%E2%80%93%20Oreo-4285F4?style=flat-square&logo=android)](https://developer.android.com/about/versions/oreo)
 [![Signal Protocol](https://img.shields.io/badge/Signal%20Protocol-libsignal%200.54.1-9A81FF?style=flat-square)](https://signal.org/docs/)
-[![Version](https://img.shields.io/badge/Version-1.4-6BBF8A?style=flat-square)](#changelog)
+[![Version](https://img.shields.io/badge/Version-1.6-6BBF8A?style=flat-square)](#changelog)
 [![License](https://img.shields.io/badge/License-Proprietary-D96A7C?style=flat-square)](#license)
 
 <br/>
@@ -23,7 +23,7 @@ No servers read your messages. No metadata sold. No backdoors.
 
 </div>
 
-> **Current status:** The `main` branch includes the latest call, message decryption, profile-photo, voice-message, notification, and secure in-app update fixes. The current release line is **v1.4**.
+> **Current status:** The `main` branch includes the latest call, message decryption, profile-photo, voice-message, notification, and secure in-app update fixes. The current release line is **v1.6**.
 
 ---
 
@@ -52,7 +52,7 @@ No servers read your messages. No metadata sold. No backdoors.
 ### 🔐 Cryptography
 - **Signal Protocol** — Double Ratchet + X3DH (PQXDH with Kyber-1024)
 - **AES-256-GCM** throughout — group keys, media, voice notes, backups
-- **SQLCipher** — DB key derived via HKDF-SHA256 from UID
+- **SQLCipher** — random 256-bit DB key protected via Android Keystore / `EncryptedSharedPreferences` (`DatabaseKeyProvider`)
 - **PBKDF2-HMAC-SHA256** — 310 000 iterations for PIN hashing
 - **Pre-keys** — weekly rotation; batch upload of 25 when below 10
 
@@ -229,7 +229,7 @@ Vulnerability disclosures → **[SECURITY.md](SECURITY.md)**
 |---|---|
 | On-device encryption only | Plaintext never leaves the device; server stores only ciphertext |
 | PQXDH + Kyber-1024 | Post-quantum resistance for new sessions; legacy accounts auto-upgraded at launch |
-| Zero-knowledge DB | SQLCipher key = `HKDF-SHA256(UID)`; inaccessible without the seed phrase |
+| Encrypted local DB | Random 256-bit SQLCipher key protected by Android Keystore (`DatabaseKeyProvider`) and gated by the user's PIN |
 | `FirebaseCostGuard` singleton | All Firestore reads/writes gated; prevents runaway listener cost |
 | `AppLockManager` ref-count | `AtomicInteger` lifecycle prevents lock bypass on rapid resume/background |
 | Status downgrade guard | Any `status` write transactions against `read → delivered` regression |

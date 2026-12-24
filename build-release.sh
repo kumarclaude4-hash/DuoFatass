@@ -1,5 +1,7 @@
 #!/bin/bash
-set -e
+set -euo pipefail
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+cd "$ROOT"
 
 echo "=== DuoShield Signed Release Build ==="
 

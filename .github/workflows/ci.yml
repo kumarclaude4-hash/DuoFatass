@@ -52,6 +52,7 @@ jobs:
         run: |
           node --check src/index.js
           node --check src/adminLockoutDurableObject.js
+          node --check src/mediaMutationBudget.js
           npm test
 
       # Validate the exact Wrangler bundle/config in CI without credentials or

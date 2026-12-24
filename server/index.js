@@ -371,12 +371,13 @@ const mintCooldown = new Map();
 // not a secret (see the S02-M1 comment further down), so an attacker can grow
 // it arbitrarily just by POSTing distinct userIds. Purge on the same cadence
 // as the other per-key limiters.
-setInterval(() => {
+const mintCooldownCleanupTimer = setInterval(() => {
   const now = Date.now();
   for (const key of pure.collectStaleKeys(mintCooldown, now, MINT_COOLDOWN_MS)) {
     mintCooldown.delete(key);
   }
 }, 5 * 60 * 1000);
+if (typeof mintCooldownCleanupTimer.unref === "function") mintCooldownCleanupTimer.unref();
 
 // S07-C1 remediation, part 1 of 2: single-use nonce issuance for /mintChallenge.
 // NOT YET enforced by /mintToken — see that handler's comment. This store only
@@ -430,6 +431,9 @@ function checkWaitlistIpRateLimit(ip) {
   const now = Date.now();
   const rec = waitlistIpHits.get(key);
   if (!rec || now - rec.windowStart >= WAITLIST_IP_WINDOW_MS) {
+    if (waitlistIpHits.size >= MAX_RATE_LIMIT_MAP_ENTRIES && !waitlistIpHits.has(key)) {
+      pruneAndCapRateMap(waitlistIpHits, WAITLIST_IP_WINDOW_MS, now);
+    }
     waitlistIpHits.set(key, { count: 1, windowStart: now });
     return true;
   }
@@ -479,12 +483,13 @@ const IP_MAX_HITS   = 5;
 const ipHits = new Map(); // ip → { count, windowStart }
 
 // Purge stale IP entries every 30 minutes so the Map doesn't grow forever.
-setInterval(() => {
+const ipHitsCleanupTimer = setInterval(() => {
   const cutoff = Date.now() - IP_WINDOW_MS;
   for (const [ip, rec] of ipHits) {
     if (rec.windowStart < cutoff) ipHits.delete(ip);
   }
 }, 30 * 60 * 1000);
+if (typeof ipHitsCleanupTimer.unref === "function") ipHitsCleanupTimer.unref();
 
 // ── Per-UID authenticated-endpoint rate limiter ───────────────���───────────────
 // Prevents an authenticated user from flooding the server-mediated endpoints
@@ -571,18 +576,22 @@ function checkTurnDailyCap(uid) {
   const now = Date.now();
   const rec = turnDailyMints.get(uid);
   const { allowed, record } = pure.evaluateFixedWindow(rec, now, TURN_DAILY_WINDOW_MS, TURN_DAILY_CAP);
+  if (turnDailyMints.size >= MAX_RATE_LIMIT_MAP_ENTRIES && !turnDailyMints.has(uid)) {
+    pruneAndCapRateMap(turnDailyMints, TURN_DAILY_WINDOW_MS, now);
+  }
   turnDailyMints.set(uid, record);
   return allowed;
 }
 
 // Purge stale daily-cap entries once an hour — mirrors the per-minute purge
 // above (S02-L3 precedent: every limiter Map needs one or it grows forever).
-setInterval(() => {
+const turnDailyCleanupTimer = setInterval(() => {
   const cutoff = Date.now() - TURN_DAILY_WINDOW_MS;
   for (const [uid, rec] of turnDailyMints) {
     if (rec.windowStart < cutoff) turnDailyMints.delete(uid);
   }
 }, 60 * 60 * 1000);
+if (typeof turnDailyCleanupTimer.unref === "function") turnDailyCleanupTimer.unref();
 
 // ── Scoped media capability tokens (SEC-A01) ──────────────────────────────────
 // Shared with the Cloudflare Worker ONLY. Set the identical value in both places:
@@ -1249,6 +1258,9 @@ function checkIpRateLimit(ip) {
   const now = Date.now();
   const rec = ipHits.get(key);
   if (!rec || now - rec.windowStart >= IP_WINDOW_MS) {
+    if (ipHits.size >= MAX_RATE_LIMIT_MAP_ENTRIES && !ipHits.has(key)) {
+      pruneAndCapRateMap(ipHits, IP_WINDOW_MS, now);
+    }
     ipHits.set(key, { count: 1, windowStart: now });
     return true; // allowed
   }
@@ -1326,9 +1338,17 @@ const imageProxy = require("./lib/imageProxy");
 function publicOriginFor(req) {
   const configured = String(process.env.PUBLIC_BASE_URL || "").trim().replace(/\/+$/, "");
   if (configured) return configured;
-  const forwardedProto = String(req.headers["x-forwarded-proto"] || "").split(",")[0].trim().toLowerCase();
-  const proto = forwardedProto || (req.socket && req.socket.encrypted ? "https" : "http");
-  const host = String(req.headers["x-forwarded-host"] || req.headers.host || "").split(",")[0].trim();
+  const trustProxy = TRUSTED_PROXY_HOPS > 0;
+  const forwardedProto = trustProxy
+    ? String(req.headers["x-forwarded-proto"] || "").split(",")[0].trim().toLowerCase()
+    : "";
+  const proto = (forwardedProto === "https" || forwardedProto === "http")
+    ? forwardedProto
+    : (req.socket && req.socket.encrypted ? "https" : "http");
+  const rawHost = trustProxy
+    ? (req.headers["x-forwarded-host"] || req.headers.host || "")
+    : (req.headers.host || "");
+  const host = String(rawHost).split(",")[0].trim();
   if (!host) return "";
   return `${proto}://${host}`;
 }
@@ -4151,7 +4171,9 @@ const server = http.createServer((req, res) => {
         let groupId, memberUid;
         try { ({ groupId, memberUid } = JSON.parse(body)); }
         catch { res.writeHead(400); res.end("Bad JSON"); return; }
-        if (!groupId || !memberUid) { res.writeHead(400); res.end("Missing groupId or memberUid"); return; }
+        if (!validAdminUid(groupId) || !validAdminUid(memberUid)) {
+          res.writeHead(400); res.end("Invalid groupId or memberUid"); return;
+        }
 
         const db = admin.firestore();
         const gdoc = await db.collection("groups").doc(groupId).get();

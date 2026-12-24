@@ -109,7 +109,7 @@ security: add transaction guard for status downgrade
 3. **Run lint + compile** locally before pushing
 4. **Fill in the PR template** completely — partial PRs will be asked to resubmit
 5. PRs that touch `firestore.rules` require the Firestore rules tests to pass
-6. Signed release APKs are built automatically by CI on merge to `main`
+6. Signed release APKs are built by CI on version tags (`v*`), `testing-release/**`, or manual `workflow_dispatch`
 
 ### PR checklist (mirrors the template)
 
