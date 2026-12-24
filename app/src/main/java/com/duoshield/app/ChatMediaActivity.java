@@ -75,6 +75,11 @@ import com.duoshield.app.util.PresenceThrottle;
 import com.duoshield.app.util.ButtonPressAnimator;
 import com.duoshield.app.util.HapticHelper;
 import com.duoshield.app.util.MessageOutboxWorker;
+import androidx.work.WorkInfo;
+import androidx.work.WorkManager;
+import com.duoshield.app.models.PendingMediaUpload;
+import com.duoshield.app.util.MediaUploadPolicy;
+import com.duoshield.app.util.MediaUploadWorker;
 import android.content.ClipData;
 import android.content.ClipboardManager;
 
@@ -717,6 +722,7 @@ public class ChatMediaActivity extends BaseActivity {
         // ensureSignalSession establishes the Signal Protocol session and starts the
         // message listener only after the session is ready so messages can be decrypted.
         ensureSignalSession();
+        observeMediaUploads();
 
         typingThrottle = new PresenceThrottle(ChatMediaActivity.this, conversationId, myUid);
 
@@ -3472,172 +3478,194 @@ public class ChatMediaActivity extends BaseActivity {
         });
     }
 
-    private void uploadMedia(Uri fileUri, String mediaType) {
-        uploadMediaWithRetry(fileUri, mediaType, 0);
+    /**
+     * Observes WorkManager's background media upload queue so the in-chat progress bar
+     * tracks active uploads in real time and hides cleanly once the queue drains, even
+     * across Activity recreations or process restarts.
+     */
+    private void observeMediaUploads() {
+        final android.content.Context appCtx = getApplicationContext();
+        final boolean[] sawActiveForConv = { false };
+        WorkManager.getInstance(appCtx)
+                .getWorkInfosForUniqueWorkLiveData(MediaUploadWorker.UNIQUE_WORK)
+                .observe(this, infos -> {
+                    if (isFinishing() || isDestroyed() || infos == null) return;
+                    boolean active = false;
+                    for (WorkInfo info : infos) {
+                        WorkInfo.State st = info.getState();
+                        if (st == WorkInfo.State.RUNNING || st == WorkInfo.State.ENQUEUED) {
+                            active = true;
+                        }
+                        if (st == WorkInfo.State.RUNNING) {
+                            String convId = info.getProgress()
+                                    .getString(MediaUploadWorker.KEY_PROGRESS_CONV_ID);
+                            int pct = info.getProgress()
+                                    .getInt(MediaUploadWorker.KEY_PROGRESS_PCT, -1);
+                            if (conversationId != null && conversationId.equals(convId) && pct >= 0) {
+                                sawActiveForConv[0] = true;
+                                if (uploadProgressContainer != null
+                                        && uploadProgressContainer.getVisibility() == View.VISIBLE
+                                        && tvUploadPct != null) {
+                                    tvUploadPct.setText(pct + "%");
+                                }
+                            }
+                        }
+                    }
+                    if (!active && sawActiveForConv[0]) {
+                        sawActiveForConv[0] = false;
+                        hideUploadContainer();
+                    }
+                });
+
+        // Resume any pending uploads that survived a prior crash or process kill.
+        if (!dbExecutor.isShutdown()) {
+            dbExecutor.execute(() -> {
+                try {
+                    if (AppDatabase.getInstance(appCtx).pendingMediaUploadDao().count() > 0) {
+                        MediaUploadWorker.enqueueIfPending(appCtx);
+                    }
+                } catch (Exception ignored) {}
+            });
+        }
     }
 
-    // BUG-U01 fix: add retry logic for failed uploads with exponential backoff
-    private void uploadMediaWithRetry(Uri fileUri, String mediaType, int retryCount) {
+    /**
+     * Encrypts selected photo/video media to a private ciphertext staging file
+     * ({@code cacheDir/pending_uploads/<msgId>.enc}), persists a durable
+     * {@link PendingMediaUpload} row inside the SQLCipher database, and hands network
+     * upload + Signal sealing + Firestore delivery to {@link MediaUploadWorker}.
+     *
+     * <p>Uploads survive Activity destruction, screen lock, network switches, and
+     * process death without ever storing plaintext media on disk.
+     */
+    private void uploadMedia(Uri fileUri, String mediaType) {
         if (isFinishing() || isDestroyed()) return;
-        if (retryCount > 3) {
-            runOnUiThread(() -> {
-                if (isFinishing() || isDestroyed()) return;
-                hideUploadContainer();
-                Toast.makeText(ChatMediaActivity.this, "Upload failed after multiple attempts. Please check your connection.", Toast.LENGTH_LONG).show();
-            });
-            return;
-        }
 
         // Cap check before any read, compression, encryption, or upload work.
         // Videos over the cap are handed to the transcoder first (see
         // maybeTranscodeThenUpload); everything else is rejected outright.
-        if (retryCount == 0) {
-            long size = getFileSize(fileUri);
-            if (MediaLimits.isOversize(size)) {
-                if ("video".equals(mediaType)) {
-                    maybeTranscodeThenUpload(fileUri, size);
-                } else {
-                    Toast.makeText(this,
-                            MediaLimits.tooLargeMessage(size, "File"),
-                            Toast.LENGTH_LONG).show();
-                }
-                return;
+        long size = getFileSize(fileUri);
+        if (MediaLimits.isOversize(size)) {
+            if ("video".equals(mediaType)) {
+                maybeTranscodeThenUpload(fileUri, size);
+            } else {
+                Toast.makeText(this,
+                        MediaLimits.tooLargeMessage(size, "File"),
+                        Toast.LENGTH_LONG).show();
             }
+            return;
         }
 
+        final String captionToSend = pendingImageCaption;
+        pendingImageCaption = null;
         final Uri thumbUri = fileUri;
         final String thumbType = mediaType;
         runOnUiThread(() -> {
             if (isFinishing() || isDestroyed()) return;
             showUploadProgress(thumbUri, thumbType);
-            tvUploadPct.setText("Preparing…");
+            tvUploadPct.setText("Encrypting…");
         });
 
-        String ext  = "video".equals(mediaType) ? ".mp4" : ".jpg";
-        String mime = "video".equals(mediaType) ? "video/mp4" : "image/jpeg";
-        String path = "media/" + conversationId + "/" + UUID.randomUUID() + ext;
+        final String ext  = "video".equals(mediaType) ? ".mp4" : ".jpg";
+        final String mime = "video".equals(mediaType) ? "video/mp4" : "image/jpeg";
+        final String objectKey = "media/" + conversationId + "/" + UUID.randomUUID() + ext;
+        final String storagePath = "b2:" + objectKey;
+        final String msgId = UUID.randomUUID().toString();
+        final long now = System.currentTimeMillis();
+        final long exp = getDisappearMs() > 0 ? now + getDisappearMs() : 0;
+        final android.content.Context appCtx = getApplicationContext();
 
         if (executor.isShutdown()) return;
         executor.execute(() -> {
-            // Videos larger than LARGE_FILE_THRESHOLD are stream-encrypted to a temp file
-            // so we never hold the full plaintext + ciphertext in memory simultaneously.
-            // Images always go through the in-memory path because they are compressed first.
-            boolean useLargeFilePath = "video".equals(mediaType)
-                    && getFileSize(fileUri) > LARGE_FILE_THRESHOLD;
+            java.io.File stagedEnc = null;
             try {
-                if (useLargeFilePath) {
-                    // ── Streaming path: encrypt to disk → upload from disk ─────────
-                    runOnUiThread(() -> {
-                        if (!isFinishing() && !isDestroyed()) tvUploadPct.setText("Encrypting…");
-                    });
-                    java.io.File encTmp = java.io.File.createTempFile("enc_", ".tmp", getCacheDir());
-                    try {
-                        // Chunked v2 format: 1 MiB independently authenticated chunks, so the
-                        // recipient can start playing and seek while the object is still
-                        // downloading instead of waiting on a full download + decrypt. Only the
-                        // large-video branch uses it — small videos and images finish
-                        // downloading faster than the extra range round trips would cost, and
-                        // `path` is already generated above, which is what lets it be bound
-                        // into every chunk's AAD here.
-                        String mediaKey = B2StorageHelper.encryptUriToChunkedFile(
-                                getContentResolver(), fileUri, path, encTmp);
-                        runOnUiThread(() -> {
-                            if (!isFinishing() && !isDestroyed()) tvUploadPct.setText("0%");
-                        });
-                        // Extract the preview frame from the local file while the upload is
-                        // still in flight. This is the whole point of inline thumbnails for
-                        // video: the recipient gets a visible frame without downloading a
-                        // single byte of what may be a 500 MB object.
-                        final String sealedThumb = InlineThumb.sealedFromVideoUri(
-                                ChatMediaActivity.this, fileUri, mediaKey);
+                java.io.File stagingDir = MediaUploadWorker.getStagingDir(appCtx);
+                stagedEnc = new java.io.File(stagingDir, MediaUploadPolicy.pendingUploadFileName(msgId));
 
-                        String storagePath = B2StorageHelper.uploadFileFromDisk(
-                                encTmp, path, mime,
-                                pct -> runOnUiThread(() -> {
-                                    if (!isFinishing() && !isDestroyed()) tvUploadPct.setText(pct + "%");
-                                }));
-                        final String finalMediaKey = mediaKey;
-                        final String captionToSend = pendingImageCaption;
-                        pendingImageCaption = null;
-                        runOnUiThread(() -> {
-                            if (!isFinishing() && !isDestroyed()) hideUploadContainer();
-                            // chunked = true: this is the branch that called
-                            // encryptUriToChunkedFile above, so the flag and the bytes on the
-                            // wire are decided in the same place and cannot drift apart.
-                            sendMediaMessage(storagePath, mediaType, finalMediaKey, captionToSend,
-                                    sealedThumb, true);
-                        });
-                    } finally {
-                        //noinspection ResultOfMethodCallIgnored
-                        encTmp.delete();
-                    }
-                    deleteCacheTempFile(fileUri);
+                final String mediaKey;
+                final String sealedThumb;
+                final boolean chunked;
+
+                boolean useLargeFilePath = "video".equals(mediaType)
+                        && getFileSize(fileUri) > LARGE_FILE_THRESHOLD;
+
+                if (useLargeFilePath) {
+                    // Stream-encrypt large videos into chunked v2 ciphertext directly on disk.
+                    mediaKey = B2StorageHelper.encryptUriToChunkedFile(
+                            getContentResolver(), fileUri, objectKey, stagedEnc);
+                    sealedThumb = InlineThumb.sealedFromVideoUri(
+                            ChatMediaActivity.this, fileUri, mediaKey);
+                    chunked = true;
                 } else {
-                    // ── In-memory path (images + small videos ≤ 50 MB) ───────────
                     byte[] plain = readUriBytes(fileUri);
                     if (plain == null || plain.length == 0) {
                         throw new java.io.IOException("Failed to read file or file is empty");
                     }
-
-                    // Compress images to save bandwidth — can take 200-500ms on large photos
                     if ("image".equals(mediaType)) {
                         runOnUiThread(() -> {
                             if (!isFinishing() && !isDestroyed()) tvUploadPct.setText("Compressing…");
                         });
                         plain = compressImage(plain);
                     }
-
-                    runOnUiThread(() -> {
-                        if (!isFinishing() && !isDestroyed()) tvUploadPct.setText("0%");
-                    });
                     B2StorageHelper.EncryptedMedia enc = B2StorageHelper.encryptForUpload(plain);
-
-                    // Build the inline thumbnail from the bytes already in hand — for images
-                    // this is the post-compression buffer, so the stamp matches what the
-                    // recipient will eventually see. Costs a few ms and no network.
-                    final String sealedThumb = "video".equals(mediaType)
+                    mediaKey = enc.keyBase64;
+                    sealedThumb = "video".equals(mediaType)
                             ? InlineThumb.sealedFromVideoUri(
-                                    ChatMediaActivity.this, fileUri, enc.keyBase64)
-                            : InlineThumb.sealedFromImageBytes(plain, enc.keyBase64);
-
-                    String storagePath = B2StorageHelper.uploadFile(
-                            enc.data, path, mime,
-                            pct -> runOnUiThread(() -> {
-                        if (!isFinishing() && !isDestroyed()) tvUploadPct.setText(pct + "%");
-                    }));
-
-                    final String mediaKey = enc.keyBase64;
-                    final String captionToSend = pendingImageCaption;
-                    pendingImageCaption = null;
-                    runOnUiThread(() -> {
-                        if (!isFinishing() && !isDestroyed()) hideUploadContainer();
-                        // Caption goes in the same message bubble, not as a separate message
-                        sendMediaMessage(storagePath, mediaType, mediaKey, captionToSend,
-                                sealedThumb, false);
-                    });
-                    deleteCacheTempFile(fileUri);
-                }
-            } catch (Exception e) {
-                Log.e(TAG, "B2 media upload failed (attempt " + (retryCount + 1) + "/4): " + com.duoshield.app.util.LogRedact.error(e));
-                final String errMsg = e.getMessage();
-                if (retryCount >= 3) {
-                    deleteCacheTempFile(fileUri);
-                    runOnUiThread(() -> {
-                        if (isFinishing() || isDestroyed()) return;
-                        hideUploadContainer();
-                        showB2ErrorDialog("Media upload failed.", errMsg);
-                    });
-                    return;
-                }
-                // Exponential backoff: 2s, 4s, 8s for better recovery
-                long delayMs = (long) (2000 * Math.pow(2, retryCount));
-                new Handler(Looper.getMainLooper()).postDelayed(() -> {
-                    if (!isFinishing() && !isDestroyed() && !executor.isShutdown()) {
-                        uploadMediaWithRetry(fileUri, mediaType, retryCount + 1);
-                    } else {
-                        deleteCacheTempFile(fileUri);
+                                    ChatMediaActivity.this, fileUri, mediaKey)
+                            : InlineThumb.sealedFromImageBytes(plain, mediaKey);
+                    try (java.io.FileOutputStream fos = new java.io.FileOutputStream(stagedEnc)) {
+                        fos.write(enc.data);
+                        fos.flush();
                     }
-                }, delayMs);
+                    chunked = false;
+                }
+
+                // Plaintext transcoder temp file (if any) is no longer needed once ciphertext is staged.
+                deleteCacheTempFile(fileUri);
+
+                Message m = new Message(msgId, conversationId, myUid, "", now, false, storagePath, mediaType);
+                m.setExpiresAt(exp);
+                m.setMediaKey(mediaKey);
+                m.setThumb(sealedThumb);
+                m.setChunked(chunked);
+                if (captionToSend != null && !captionToSend.isEmpty()) {
+                    m.setCaption(captionToSend);
+                }
+                m.setStatus("pending");
+
+                PendingMediaUpload pending = new PendingMediaUpload(
+                        msgId, conversationId, partnerUid, myUid,
+                        mediaType, mime, objectKey, stagedEnc.getAbsolutePath(),
+                        mediaKey, sealedThumb, captionToSend, chunked, exp, now);
+
+                AppDatabase dbLocal = AppDatabase.getInstance(appCtx);
+                dbLocal.messageDao().insert(m);
+                dbLocal.pendingMediaUploadDao().insert(pending);
+                MediaUploadWorker.enqueueNow(appCtx);
+
+                runOnUiThread(() -> {
+                    if (isFinishing() || isDestroyed()) return;
+                    knownIds.add(msgId);
+                    if (adapter != null && recyclerView != null) {
+                        adapter.appendMessage(m);
+                        recyclerView.scrollToPosition(adapter.getItemCount() - 1);
+                    }
+                    if (tvUploadPct != null) tvUploadPct.setText("0%");
+                });
+            } catch (Exception e) {
+                if (stagedEnc != null && stagedEnc.exists()) {
+                    //noinspection ResultOfMethodCallIgnored
+                    stagedEnc.delete();
+                }
+                deleteCacheTempFile(fileUri);
+                Log.e(TAG, "Failed to encrypt/stage media for background upload: "
+                        + com.duoshield.app.util.LogRedact.error(e));
+                final String errMsg = e.getMessage();
+                runOnUiThread(() -> {
+                    if (isFinishing() || isDestroyed()) return;
+                    hideUploadContainer();
+                    showB2ErrorDialog("Media upload failed.", errMsg);
+                });
             }
         });
     }
