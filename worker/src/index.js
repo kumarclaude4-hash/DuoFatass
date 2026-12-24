@@ -216,7 +216,7 @@ function json(data, status = 200, extraHeaders = {}) {
 // is added later; until then every field below is present except ACAO.
 function corsHeaders(request, env) {
   const headers = {
-    'Access-Control-Allow-Methods': 'GET, PUT, DELETE, OPTIONS',
+    'Access-Control-Allow-Methods': 'GET, POST, PUT, DELETE, OPTIONS',
     'Access-Control-Allow-Headers': 'Authorization, Content-Type, X-Client-ID',
   };
   const allowList = (env?.CORS_ALLOWED_ORIGINS || '')
@@ -326,7 +326,9 @@ async function isAdminLockoutAuthorized(request, env) {
 // carry a jti for wire-format uniformity but are not tracked for reuse,
 // since re-fetching or re-uploading the same object within a short TTL is
 // normal client behavior, not something to block.
-const METHOD_TO_OP = { GET: 'read', PUT: 'write', DELETE: 'delete' };
+const METHOD_TO_OP = { GET: 'read', POST: 'write', PUT: 'write', DELETE: 'delete' };
+const MAX_MULTIPART_PARTS = 10000;
+const MAX_MULTIPART_PART_BYTES = 50 * 1024 * 1024;
 
 function b64urlToBytes(s) {
   const b64 = s.replace(/-/g, '+').replace(/_/g, '/');
@@ -891,8 +893,244 @@ export default {
     const rateLimited = await checkPerUserRateLimit(env, cors, cap.holder, isValidRangeGet);
     if (rateLimited) return rateLimited;
 
+    // ── RESUMABLE MULTIPART UPLOAD (INIT / COMPLETE / ABORT) ──────────────────
+    if (request.method === 'POST') {
+      const isInit = url.searchParams.has('uploads');
+      const uploadId = url.searchParams.get('uploadId') || '';
+      const isAbort = url.searchParams.get('abort') === '1';
+
+      if (isInit) {
+        let existing;
+        try {
+          existing = await env.HOT_BUCKET.head(key);
+        } catch {
+          return respond({ error: 'Storage metadata lookup unavailable' }, 503);
+        }
+        const existingUploader = existing?.customMetadata?.uploader;
+        if (existingUploader && existingUploader !== cap.holder) {
+          return respond({ error: 'Only the original uploader may overwrite this object' }, 403);
+        }
+
+        const r2Bytes = await getR2Bytes(env);
+        if (r2Bytes >= MAX_R2_BYTES) {
+          return respond({
+            error: 'Upload rejected — R2 storage safety limit (9 GB) reached. No new media accepted.',
+            r2_used_bytes: r2Bytes,
+            r2_limit_bytes: MAX_R2_BYTES,
+          }, 507);
+        }
+        const userBytes = await getUserBytes(env, cap.holder);
+        if (userBytes >= maxUserBytes(env)) {
+          return respond({
+            error: 'Upload rejected — per-user storage quota reached.',
+            user_used_bytes: userBytes,
+            user_limit_bytes: maxUserBytes(env),
+          }, 507);
+        }
+
+        let r2Budget;
+        try {
+          r2Budget = await reserveR2ClassA(env);
+        } catch (err) {
+          console.error('R2 Class A budget unavailable — rejecting multipart init:', err?.message || 'unknown error');
+          return respond({ error: 'Storage operation budget temporarily unavailable. Retry later.' }, 503);
+        }
+        if (!r2Budget.allowed) {
+          return respond({
+            error: 'Monthly R2 Class A free-tier safety budget reached. New uploads are paused until next month.',
+            used: r2Budget.used,
+            limit: r2Budget.limit,
+            month: r2Budget.monthKey,
+          }, 429);
+        }
+
+        const mpu = await env.HOT_BUCKET.createMultipartUpload(key, {
+          httpMetadata: { contentType: contentTypeForKey(key) },
+          customMetadata: { uploadedAt: Date.now().toString(), uploader: cap.holder },
+        });
+        return respond({ uploadId: mpu.uploadId, key }, 200);
+      }
+
+      if (uploadId && uploadId.length <= 256) {
+        if (isAbort) {
+          try {
+            await env.HOT_BUCKET.resumeMultipartUpload(key, uploadId).abort();
+          } catch (err) {
+            console.warn('Multipart abort failed (non-fatal):', err?.message || 'unknown error');
+          }
+          return respond({ ok: true, aborted: true, key }, 200);
+        }
+
+        // Complete multipart upload
+        let body;
+        try {
+          body = await request.json();
+        } catch {
+          return respond({ error: 'Malformed multipart completion body' }, 400);
+        }
+        const rawParts = body?.parts;
+        if (!Array.isArray(rawParts) || rawParts.length === 0 || rawParts.length > MAX_MULTIPART_PARTS) {
+          return respond({ error: 'Invalid or empty multipart parts list' }, 400);
+        }
+        const sanitizedParts = [];
+        for (const entry of rawParts) {
+          const partNumber = Number(entry?.partNumber);
+          const etag = typeof entry?.etag === 'string' ? entry.etag.trim() : '';
+          if (!Number.isInteger(partNumber) || partNumber < 1 || partNumber > MAX_MULTIPART_PARTS || !etag) {
+            return respond({ error: 'Invalid part entry in multipart completion' }, 400);
+          }
+          sanitizedParts.push({ partNumber, etag });
+        }
+        sanitizedParts.sort((a, b) => a.partNumber - b.partNumber);
+
+        let existing;
+        try {
+          existing = await env.HOT_BUCKET.head(key);
+        } catch {
+          return respond({ error: 'Storage metadata lookup unavailable' }, 503);
+        }
+        const existingUploader = existing?.customMetadata?.uploader;
+        if (existingUploader && existingUploader !== cap.holder) {
+          return respond({ error: 'Only the original uploader may overwrite this object' }, 403);
+        }
+        const oldSize = existing?.size ?? 0;
+        const oldUserSize = (existingUploader && existingUploader === cap.holder) ? oldSize : 0;
+
+        const mutationLimited = await reserveDailyMediaMutation(env, cors, 'upload', cap.holder);
+        if (mutationLimited) return mutationLimited;
+
+        let r2Budget;
+        try {
+          r2Budget = await reserveR2ClassA(env);
+        } catch (err) {
+          console.error('R2 Class A budget unavailable — rejecting multipart complete:', err?.message || 'unknown error');
+          return respond({ error: 'Storage operation budget temporarily unavailable. Retry later.' }, 503);
+        }
+        if (!r2Budget.allowed) {
+          return respond({
+            error: 'Monthly R2 Class A free-tier safety budget reached. New uploads are paused until next month.',
+            used: r2Budget.used,
+            limit: r2Budget.limit,
+            month: r2Budget.monthKey,
+          }, 429);
+        }
+
+        try {
+          await env.HOT_BUCKET.resumeMultipartUpload(key, uploadId).complete(sanitizedParts);
+        } catch (err) {
+          console.error('Multipart complete failed:', err?.message || 'unknown error');
+          return respond({ error: 'Multipart upload completion failed' }, 400);
+        }
+
+        const meta = await env.HOT_BUCKET.head(key);
+        const actualBytes = meta?.size ?? 0;
+        if (actualBytes > maxFileSize(env)) {
+          let deleted = false;
+          try {
+            await env.HOT_BUCKET.delete(key);
+            deleted = true;
+          } catch (err) {
+            console.error('R2 rollback delete failed after multipart 413:', err?.message || 'unknown error');
+          }
+          const r2Delta = deleted ? -oldSize : (actualBytes - oldSize);
+          const userDelta = deleted ? -oldUserSize : (actualBytes - oldUserSize);
+          if (r2Delta !== 0) ctx.waitUntil(adjustR2(env, r2Delta));
+          if (userDelta !== 0) ctx.waitUntil(adjustUserBytes(env, cap.holder, userDelta));
+          return respond({
+            error: `Upload rejected — actual size (${actualBytes} B) exceeds the ${maxFileSize(env) / 1_048_576} MB limit`,
+          }, 413);
+        }
+
+        const r2AfterUpload = (await getR2Bytes(env)) - oldSize + actualBytes;
+        const userAfterUpload = (await getUserBytes(env, cap.holder)) - oldUserSize + actualBytes;
+        if (r2AfterUpload > MAX_R2_BYTES || userAfterUpload > maxUserBytes(env)) {
+          let deleted = false;
+          try {
+            await env.HOT_BUCKET.delete(key);
+            deleted = true;
+          } catch (err) {
+            console.error('R2 rollback delete failed after multipart 507:', err?.message || 'unknown error');
+          }
+          const r2Delta = deleted ? -oldSize : (actualBytes - oldSize);
+          const userDelta = deleted ? -oldUserSize : (actualBytes - oldUserSize);
+          if (r2Delta !== 0) ctx.waitUntil(adjustR2(env, r2Delta));
+          if (userDelta !== 0) ctx.waitUntil(adjustUserBytes(env, cap.holder, userDelta));
+          return respond({ error: 'Upload rejected — storage quota exceeded.' }, 507);
+        }
+
+        const r2Delta = actualBytes - oldSize;
+        const userDelta = actualBytes - oldUserSize;
+        if (r2Delta !== 0) ctx.waitUntil(adjustR2(env, r2Delta));
+        if (userDelta !== 0) ctx.waitUntil(adjustUserBytes(env, cap.holder, userDelta));
+        return respond({ ok: true, key, size: actualBytes }, 200);
+      }
+
+      return respond({ error: 'Method not allowed' }, 405);
+    }
+
     // ── UPLOAD ────────────────────────────────────────────────────────────────
     if (request.method === 'PUT') {
+      // Multipart part upload: PUT /<key>?uploadId=<id>&partNumber=<1..10000>
+      if (url.searchParams.has('uploadId')) {
+        const uploadId = url.searchParams.get('uploadId') || '';
+        const rawPart = url.searchParams.get('partNumber') || '';
+        if (!uploadId || uploadId.length > 256 || !/^\d+$/.test(rawPart)) {
+          return respond({ error: 'Invalid uploadId or partNumber' }, 400);
+        }
+        const partNumber = Number(rawPart);
+        if (!Number.isInteger(partNumber) || partNumber < 1 || partNumber > MAX_MULTIPART_PARTS) {
+          return respond({ error: 'partNumber out of range (1..10000)' }, 400);
+        }
+
+        const rawPartLen = request.headers.get('Content-Length');
+        if (rawPartLen !== null && rawPartLen.trim() !== '') {
+          if (!/^\d+$/.test(rawPartLen.trim())) {
+            return respond({ error: 'Invalid Content-Length header' }, 400);
+          }
+          const partBytes = Number(rawPartLen.trim());
+          if (!Number.isSafeInteger(partBytes) || partBytes <= 0 || partBytes > MAX_MULTIPART_PART_BYTES) {
+            return respond({ error: `Multipart part exceeds ${MAX_MULTIPART_PART_BYTES / 1_048_576} MB limit` }, 413);
+          }
+        }
+
+        let existing;
+        try {
+          existing = await env.HOT_BUCKET.head(key);
+        } catch {
+          return respond({ error: 'Storage metadata lookup unavailable' }, 503);
+        }
+        const existingUploader = existing?.customMetadata?.uploader;
+        if (existingUploader && existingUploader !== cap.holder) {
+          return respond({ error: 'Only the original uploader may overwrite this object' }, 403);
+        }
+
+        let r2Budget;
+        try {
+          r2Budget = await reserveR2ClassA(env);
+        } catch (err) {
+          console.error('R2 Class A budget unavailable — rejecting multipart part:', err?.message || 'unknown error');
+          return respond({ error: 'Storage operation budget temporarily unavailable. Retry later.' }, 503);
+        }
+        if (!r2Budget.allowed) {
+          return respond({
+            error: 'Monthly R2 Class A free-tier safety budget reached. New uploads are paused until next month.',
+            used: r2Budget.used,
+            limit: r2Budget.limit,
+            month: r2Budget.monthKey,
+          }, 429);
+        }
+
+        try {
+          const uploadedPart = await env.HOT_BUCKET
+            .resumeMultipartUpload(key, uploadId)
+            .uploadPart(partNumber, request.body);
+          return respond({ partNumber: uploadedPart.partNumber, etag: uploadedPart.etag }, 200);
+        } catch (err) {
+          console.error('Multipart uploadPart failed:', err?.message || 'unknown error');
+          return respond({ error: 'Multipart part upload failed' }, 400);
+        }
+      }
+
       // S03-M2: a capability token only proves the caller participates in the
       // chat/group that owns this key (see SEC-A01 above) — every participant
       // can mint a write token for any key in the conversation, including one

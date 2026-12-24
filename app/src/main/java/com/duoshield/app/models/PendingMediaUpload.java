@@ -39,6 +39,8 @@ public class PendingMediaUpload {
     public String waveformJson;
     public int durationMs;
     public boolean isGroup;
+    public String multipartUploadId;
+    public String completedPartsJson;
 
     public PendingMediaUpload(@NonNull String id, String conversationId, String partnerUid,
                               String senderUid, String mediaType, String mimeType,

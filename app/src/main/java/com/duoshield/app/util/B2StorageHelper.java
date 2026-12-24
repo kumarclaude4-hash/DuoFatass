@@ -1716,12 +1716,233 @@ public final class B2StorageHelper {
      *
      * @return "b2:<objectKey>" — store as the Firestore "path" field.
      */
+    /** Persistence callback invoked after each completed 8 MiB multipart chunk. */
+    public interface MultipartCheckpointStore {
+        void saveCheckpoint(String uploadId, String completedPartsJson);
+    }
+
+    /** Streams an exact [offset, offset + length) byte slice from disk without loading the file in RAM. */
+    private static final class FileSliceRequestBody extends RequestBody {
+        private final File file;
+        private final long offset;
+        private final long length;
+        private final MediaType mediaType;
+        private final long alreadyUploadedBytes;
+        private final long totalFileBytes;
+        private final ProgressCallback cb;
+
+        FileSliceRequestBody(File file, long offset, long length, MediaType mediaType,
+                             long alreadyUploadedBytes, long totalFileBytes, ProgressCallback cb) {
+            this.file = file;
+            this.offset = offset;
+            this.length = length;
+            this.mediaType = mediaType;
+            this.alreadyUploadedBytes = alreadyUploadedBytes;
+            this.totalFileBytes = totalFileBytes;
+            this.cb = cb;
+        }
+
+        @Override public MediaType contentType() { return mediaType; }
+        @Override public long contentLength() { return length; }
+
+        @Override public void writeTo(BufferedSink sink) throws IOException {
+            byte[] buf = new byte[BUFFER_SIZE];
+            long remaining = length;
+            long sent = 0L;
+            try (java.io.RandomAccessFile raf = new java.io.RandomAccessFile(file, "r")) {
+                raf.seek(offset);
+                while (remaining > 0) {
+                    int toRead = (int) Math.min(buf.length, remaining);
+                    int n = raf.read(buf, 0, toRead);
+                    if (n == -1) break;
+                    sink.write(buf, 0, n);
+                    remaining -= n;
+                    sent += n;
+                    if (cb != null && totalFileBytes > 0) {
+                        int pct = (int) Math.min(99L, (100L * (alreadyUploadedBytes + sent)) / totalFileBytes);
+                        cb.onProgress(pct);
+                    }
+                }
+            }
+        }
+    }
+
     public static String uploadFileFromDisk(File encFile, String objectKey,
                                              String contentType, ProgressCallback cb)
             throws Exception {
         if (!getWorkerUrl().isEmpty())  return uploadFileViaWorkerStream(encFile, objectKey, contentType, cb);
         if (getKeyId().isEmpty())       return uploadFileViaPresignedStream(encFile, objectKey, contentType, cb);
         return uploadFileViaB2Stream(encFile, objectKey, contentType, cb);
+    }
+
+    /**
+     * Uploads an encrypted file from disk using resumable 8 MiB multipart chunks when routed
+     * through the Cloudflare Worker and larger than {@link MediaUploadPolicy#MULTIPART_THRESHOLD_BYTES}.
+     * Falls back seamlessly to {@link #uploadFileFromDisk} for smaller files, non-Worker backends,
+     * or Workers that do not yet expose the multipart init endpoint (HTTP 405).
+     */
+    public static String uploadFileFromDiskResumable(File encFile, String objectKey,
+                                                     String contentType,
+                                                     String existingUploadId,
+                                                     String existingPartsJson,
+                                                     MultipartCheckpointStore checkpointStore,
+                                                     ProgressCallback cb)
+            throws Exception {
+        long totalBytes = encFile.length();
+        if (getWorkerUrl().isEmpty() || !MediaUploadPolicy.shouldUseMultipart(totalBytes)) {
+            return uploadFileFromDisk(encFile, objectKey, contentType, cb);
+        }
+
+        java.util.TreeMap<Integer, String> completedParts = parseCompletedParts(existingPartsJson);
+        String uploadId = (existingUploadId != null && !existingUploadId.trim().isEmpty())
+                ? existingUploadId.trim() : null;
+
+        if (uploadId == null) {
+            completedParts.clear();
+            String initUrl = getWorkerUrl() + "/" + objectKey + "?uploads";
+            String capToken = fetchMediaCapabilityToken(objectKey, "write");
+            Request initReq = new Request.Builder()
+                    .url(initUrl)
+                    .post(RequestBody.create(new byte[0], null))
+                    .header("X-Client-ID", getClientId())
+                    .header("Authorization", "Bearer " + capToken)
+                    .build();
+            try (Response resp = STREAMING_HTTP_CLIENT.newCall(initReq).execute()) {
+                int code = resp.code();
+                if (code == 405) {
+                    // Older Worker deployment without multipart support: fall back cleanly.
+                    return uploadFileViaWorkerStream(encFile, objectKey, contentType, cb);
+                }
+                String bodyStr = resp.body() != null ? resp.body().string() : "";
+                if (code != 200) {
+                    if (code >= 400 && code < 500) {
+                        throw new NonRetryableException(code, "Worker multipart-init [" + code + "]: " + bodyStr);
+                    }
+                    throw new IOException("Worker multipart-init [" + code + "]: " + bodyStr);
+                }
+                org.json.JSONObject json = new org.json.JSONObject(bodyStr);
+                uploadId = json.getString("uploadId");
+                if (checkpointStore != null) {
+                    checkpointStore.saveCheckpoint(uploadId, serializeCompletedParts(completedParts));
+                }
+            }
+        }
+
+        final String activeUploadId = uploadId;
+        final String encodedUploadId = java.net.URLEncoder.encode(activeUploadId, "UTF-8");
+        final int totalParts = MediaUploadPolicy.totalPartCount(totalBytes);
+        final MediaType mt = MediaType.parse(contentType);
+
+        long alreadyBytes = 0L;
+        for (Integer donePart : completedParts.keySet()) {
+            alreadyBytes += MediaUploadPolicy.partLength(totalBytes, donePart);
+        }
+        if (cb != null && totalBytes > 0 && alreadyBytes > 0) {
+            cb.onProgress((int) Math.min(99L, (100L * alreadyBytes) / totalBytes));
+        }
+
+        for (int partNumber = 1; partNumber <= totalParts; partNumber++) {
+            if (completedParts.containsKey(partNumber)) continue;
+            final int currentPart = partNumber;
+            final long offset = MediaUploadPolicy.partOffset(currentPart);
+            final long partLen = MediaUploadPolicy.partLength(totalBytes, currentPart);
+            final long bytesBeforePart = alreadyBytes;
+            final String partUrl = getWorkerUrl() + "/" + objectKey
+                    + "?uploadId=" + encodedUploadId + "&partNumber=" + currentPart;
+
+            String etag = withRetry("worker-mpu-part:" + objectKey + "#" + currentPart, () -> {
+                String capToken = fetchMediaCapabilityToken(objectKey, "write");
+                Request partReq = new Request.Builder()
+                        .url(partUrl)
+                        .put(new FileSliceRequestBody(encFile, offset, partLen, mt,
+                                bytesBeforePart, totalBytes, cb))
+                        .header("Content-Type", contentType)
+                        .header("Content-Length", String.valueOf(partLen))
+                        .header("X-Client-ID", getClientId())
+                        .header("Authorization", "Bearer " + capToken)
+                        .build();
+                try (Response resp = STREAMING_HTTP_CLIENT.newCall(partReq).execute()) {
+                    int code = resp.code();
+                    String bodyStr = resp.body() != null ? resp.body().string() : "";
+                    if (code == 200) {
+                        return new org.json.JSONObject(bodyStr).getString("etag");
+                    }
+                    if (code == 400 || code == 404) {
+                        // Stale or expired R2 multipart uploadId — reset checkpoint for clean retry.
+                        if (checkpointStore != null) checkpointStore.saveCheckpoint(null, null);
+                        throw new IOException("Worker multipart-part stale upload [" + code + "]: " + bodyStr);
+                    }
+                    if (code >= 400 && code < 500) {
+                        throw new NonRetryableException(code, "Worker multipart-part [" + code + "]: " + bodyStr);
+                    }
+                    throw new IOException("Worker multipart-part [" + code + "]: " + bodyStr);
+                }
+            });
+
+            completedParts.put(currentPart, etag);
+            alreadyBytes += partLen;
+            if (checkpointStore != null) {
+                checkpointStore.saveCheckpoint(activeUploadId, serializeCompletedParts(completedParts));
+            }
+        }
+
+        // Complete multipart upload
+        final String completeUrl = getWorkerUrl() + "/" + objectKey + "?uploadId=" + encodedUploadId;
+        final String completeJson = "{\"parts\":" + serializeCompletedParts(completedParts) + "}";
+        return withRetry("worker-mpu-complete:" + objectKey, () -> {
+            String capToken = fetchMediaCapabilityToken(objectKey, "write");
+            Request compReq = new Request.Builder()
+                    .url(completeUrl)
+                    .post(RequestBody.create(completeJson, MediaType.parse("application/json")))
+                    .header("X-Client-ID", getClientId())
+                    .header("Authorization", "Bearer " + capToken)
+                    .build();
+            try (Response resp = STREAMING_HTTP_CLIENT.newCall(compReq).execute()) {
+                int code = resp.code();
+                String bodyStr = resp.body() != null ? resp.body().string() : "";
+                if (code == 200 || code == 201) {
+                    if (cb != null) cb.onProgress(100);
+                    return B2_PATH_PREFIX + objectKey;
+                }
+                if (code == 400 || code == 404) {
+                    if (checkpointStore != null) checkpointStore.saveCheckpoint(null, null);
+                    throw new IOException("Worker multipart-complete stale upload [" + code + "]: " + bodyStr);
+                }
+                if (code >= 400 && code < 500) {
+                    throw new NonRetryableException(code, "Worker multipart-complete [" + code + "]: " + bodyStr);
+                }
+                throw new IOException("Worker multipart-complete [" + code + "]: " + bodyStr);
+            }
+        });
+    }
+
+    private static java.util.TreeMap<Integer, String> parseCompletedParts(String json) {
+        java.util.TreeMap<Integer, String> out = new java.util.TreeMap<>();
+        if (json == null || json.trim().isEmpty()) return out;
+        try {
+            org.json.JSONArray arr = new org.json.JSONArray(json);
+            for (int i = 0; i < arr.length(); i++) {
+                org.json.JSONObject item = arr.optJSONObject(i);
+                if (item == null) continue;
+                int num = item.optInt("partNumber", 0);
+                String etag = item.optString("etag", "");
+                if (num >= 1 && !etag.isEmpty()) out.put(num, etag);
+            }
+        } catch (Exception ignored) {}
+        return out;
+    }
+
+    private static String serializeCompletedParts(java.util.Map<Integer, String> parts) {
+        org.json.JSONArray arr = new org.json.JSONArray();
+        for (java.util.Map.Entry<Integer, String> entry : parts.entrySet()) {
+            try {
+                org.json.JSONObject obj = new org.json.JSONObject();
+                obj.put("partNumber", entry.getKey());
+                obj.put("etag", entry.getValue());
+                arr.put(obj);
+            } catch (Exception ignored) {}
+        }
+        return arr.toString();
     }
 
     /** Streaming Worker PUT. */
