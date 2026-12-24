@@ -521,4 +521,16 @@ public class SecurityFindingWiringTest {
                         && groupChat.contains("MediaUploadWorker.enqueueNow(appCtx)")
                         && groupChat.contains("observeGroupMediaUploads();"));
     }
+
+    @Test
+    public void chatMediaActivityEnforcesLiveSafetyNumberListenerAndSendGuard() throws IOException {
+        String chat = readProjectFile("app/src/main/java/com/duoshield/app/ChatMediaActivity.java");
+        assertTrue("ChatMediaActivity must register and unregister safetyNumberPrefsListener",
+                chat.contains("registerOnSharedPreferenceChangeListener(safetyNumberPrefsListener)")
+                        && chat.contains("unregisterOnSharedPreferenceChangeListener(safetyNumberPrefsListener)")
+                        && chat.contains("VerificationStore.isSafetyNumberKey(key, partnerUid)"));
+        assertTrue("ChatMediaActivity must gate outgoing sends via SafetyNumberSendPolicy",
+                chat.contains("guardSendForSafetyNumber(")
+                        && chat.contains("SafetyNumberSendPolicy.evaluate("));
+    }
 }

@@ -126,6 +126,19 @@ public final class VerificationStore {
                 .apply();
     }
 
+    /**
+     * Returns true when {@code prefKey} in {@code duoshield_prefs} represents a trust or
+     * verification state change for {@code uid}, enabling live UI observers without
+     * duplicating key prefix constants.
+     */
+    public static boolean isSafetyNumberKey(String prefKey, String uid) {
+        if (prefKey == null || uid == null || uid.isEmpty()) return false;
+        return prefKey.equals(KEY_CHANGED_PREFIX + uid)
+                || prefKey.equals(KEY_MISMATCH_PREFIX + uid)
+                || prefKey.equals(KEY_AT_PREFIX + uid)
+                || prefKey.equals(KEY_FP_PREFIX + uid);
+    }
+
     /** @return true when this contact has a recorded successful fingerprint verification. */
     public static boolean isVerified(Context ctx, String uid) {
         return getVerifiedAt(ctx, uid) > 0L;
