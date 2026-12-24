@@ -35,6 +35,11 @@ import com.duoshield.app.models.Message;
 import com.duoshield.app.notifications.NotificationVisibility;
 import com.duoshield.app.ui.MessageAdapter;
 import com.duoshield.app.util.B2StorageHelper;
+import androidx.work.WorkInfo;
+import androidx.work.WorkManager;
+import com.duoshield.app.models.PendingMediaUpload;
+import com.duoshield.app.util.MediaUploadPolicy;
+import com.duoshield.app.util.MediaUploadWorker;
 import com.duoshield.app.util.ChatThemeHelper;
 import com.duoshield.app.util.DevicePerformanceTier;
 import com.duoshield.app.util.FirebaseCostGuard;
@@ -319,6 +324,7 @@ public class GroupChatActivity extends BaseActivity {
                 seedFromRoom();
             }
         });
+        observeGroupMediaUploads();
     }
 
     @Override
@@ -1009,8 +1015,182 @@ public class GroupChatActivity extends BaseActivity {
      * @param fileUri   Content URI from picker or camera.
      * @param mediaType "image" or "video".
      */
+    private void observeGroupMediaUploads() {
+        final android.content.Context appCtx = getApplicationContext();
+        final boolean[] sawActiveForGroup = { false };
+        WorkManager.getInstance(appCtx)
+                .getWorkInfosForUniqueWorkLiveData(MediaUploadWorker.UNIQUE_WORK)
+                .observe(this, infos -> {
+                    if (isFinishing() || isDestroyed() || infos == null) return;
+                    boolean active = false;
+                    for (WorkInfo info : infos) {
+                        WorkInfo.State st = info.getState();
+                        if (st == WorkInfo.State.RUNNING || st == WorkInfo.State.ENQUEUED) {
+                            active = true;
+                        }
+                        if (st == WorkInfo.State.RUNNING) {
+                            String convId = info.getProgress()
+                                    .getString(MediaUploadWorker.KEY_PROGRESS_CONV_ID);
+                            int pct = info.getProgress()
+                                    .getInt(MediaUploadWorker.KEY_PROGRESS_PCT, -1);
+                            if (groupId != null && groupId.equals(convId) && pct >= 0) {
+                                sawActiveForGroup[0] = true;
+                                if (uploadGroupProgressContainer != null
+                                        && uploadGroupProgressContainer.getVisibility() == View.VISIBLE
+                                        && tvGroupUploadPct != null) {
+                                    tvGroupUploadPct.setText(pct + "%");
+                                }
+                            }
+                        }
+                    }
+                    if (!active && sawActiveForGroup[0]) {
+                        sawActiveForGroup[0] = false;
+                        hideGroupUploadPreview();
+                    }
+                });
+
+        if (!executor.isShutdown()) {
+            executor.execute(() -> {
+                try {
+                    if (localDb.pendingMediaUploadDao().countForConversation(groupId) > 0) {
+                        MediaUploadWorker.enqueueIfPending(appCtx);
+                    }
+                } catch (Exception ignored) {}
+            });
+        }
+    }
+
     private void uploadGroupMedia(Uri fileUri, String mediaType) {
-        uploadGroupMediaWithRetry(fileUri, mediaType, 0);
+        boolean isAlbumBatch;
+        synchronized (groupMultiUploadLock) {
+            isAlbumBatch = pendingGroupTotal > 0;
+        }
+        if (isAlbumBatch) {
+            uploadGroupMediaWithRetry(fileUri, mediaType, 0);
+            return;
+        }
+        stageAndEnqueueGroupMedia(fileUri, mediaType);
+    }
+
+    /**
+     * Encrypts a single group photo/video to a private ciphertext staging file
+     * ({@code cacheDir/pending_uploads/<msgId>.enc}), persists a durable
+     * {@link PendingMediaUpload} row ({@code isGroup = true}) inside SQLCipher,
+     * and hands B2 upload + group-key sealing + Firestore commit to {@link MediaUploadWorker}.
+     */
+    private void stageAndEnqueueGroupMedia(Uri fileUri, String mediaType) {
+        if (isFinishing() || isDestroyed()) return;
+        long size = getGroupFileSize(fileUri);
+        if (MediaLimits.isOversize(size)) {
+            if ("video".equals(mediaType)) {
+                maybeTranscodeThenUploadGroup(fileUri, size);
+            } else {
+                Toast.makeText(this,
+                        MediaLimits.tooLargeMessage(size, "File"),
+                        Toast.LENGTH_LONG).show();
+            }
+            return;
+        }
+
+        final String captionToSend = pendingGroupCaption;
+        pendingGroupCaption = null;
+        runOnUiThread(() -> {
+            if (isFinishing() || isDestroyed()) return;
+            showGroupUploadPreview(fileUri, mediaType);
+            if (tvGroupUploadPct != null) tvGroupUploadPct.setText("Encrypting\u2026");
+        });
+
+        final String ext  = "video".equals(mediaType) ? ".mp4" : ".jpg";
+        final String mime = "video".equals(mediaType) ? "video/mp4" : "image/jpeg";
+        final String objectKey = "groups/" + groupId + "/" + UUID.randomUUID() + ext;
+        final String storagePath = "b2:" + objectKey;
+        final String msgId = UUID.randomUUID().toString();
+        final long now = System.currentTimeMillis();
+        final android.content.Context appCtx = getApplicationContext();
+
+        if (executor.isShutdown()) return;
+        executor.execute(() -> {
+            java.io.File stagedEnc = null;
+            try {
+                java.io.File stagingDir = MediaUploadWorker.getStagingDir(appCtx);
+                stagedEnc = new java.io.File(stagingDir, MediaUploadPolicy.pendingUploadFileName(msgId));
+
+                final String mediaKey;
+                final String sealedThumb;
+                boolean useLargeFilePath = "video".equals(mediaType)
+                        && getGroupFileSize(fileUri) > LARGE_FILE_THRESHOLD;
+
+                if (useLargeFilePath) {
+                    mediaKey = B2StorageHelper.encryptUriToFile(
+                            getContentResolver(), fileUri, stagedEnc);
+                    sealedThumb = InlineThumb.sealedFromVideoUri(
+                            GroupChatActivity.this, fileUri, mediaKey);
+                } else {
+                    byte[] plain = readGroupUriBytes(fileUri);
+                    if (plain == null || plain.length == 0) {
+                        throw new java.io.IOException("Failed to read file or file is empty");
+                    }
+                    if ("image".equals(mediaType)) {
+                        runOnUiThread(() -> {
+                            if (!isFinishing() && !isDestroyed() && tvGroupUploadPct != null) {
+                                tvGroupUploadPct.setText("Compressing\u2026");
+                            }
+                        });
+                        plain = compressGroupImage(plain);
+                    }
+                    B2StorageHelper.EncryptedMedia enc = B2StorageHelper.encryptForUpload(plain);
+                    mediaKey = enc.keyBase64;
+                    sealedThumb = "video".equals(mediaType)
+                            ? InlineThumb.sealedFromVideoUri(
+                                    GroupChatActivity.this, fileUri, mediaKey)
+                            : InlineThumb.sealedFromImageBytes(plain, mediaKey);
+                    try (java.io.FileOutputStream fos = new java.io.FileOutputStream(stagedEnc)) {
+                        fos.write(enc.data);
+                        fos.flush();
+                    }
+                }
+
+                deleteGroupCacheTempFile(fileUri);
+
+                Message optimistic = new Message(msgId, groupId, myUid, "", now, false, storagePath, mediaType);
+                optimistic.setMediaKey(mediaKey);
+                optimistic.setThumb(sealedThumb);
+                if (captionToSend != null && !captionToSend.isEmpty()) {
+                    optimistic.setCaption(captionToSend);
+                }
+                optimistic.setStatus("pending");
+
+                PendingMediaUpload pending = new PendingMediaUpload(
+                        msgId, groupId, null, myUid,
+                        mediaType, mime, objectKey, stagedEnc.getAbsolutePath(),
+                        mediaKey, sealedThumb, captionToSend, false, 0L, now);
+                pending.isGroup = true;
+
+                AppDatabase dbLocal = AppDatabase.getInstance(appCtx);
+                dbLocal.messageDao().insert(optimistic);
+                dbLocal.pendingMediaUploadDao().insert(pending);
+                MediaUploadWorker.enqueueNow(appCtx);
+
+                runOnUiThread(() -> {
+                    if (isFinishing() || isDestroyed()) return;
+                    knownIds.add(msgId);
+                    if (adapter != null) {
+                        adapter.appendMessage(optimistic);
+                        scrollToBottom();
+                    }
+                    if (tvGroupUploadPct != null) tvGroupUploadPct.setText("0%");
+                });
+            } catch (Exception e) {
+                if (stagedEnc != null && stagedEnc.exists()) {
+                    //noinspection ResultOfMethodCallIgnored
+                    stagedEnc.delete();
+                }
+                deleteGroupCacheTempFile(fileUri);
+                Log.e(TAG, "Failed to encrypt/stage group media ("
+                        + com.duoshield.app.util.LogRedact.error(e) + ")");
+                runOnUiThread(this::onGroupUploadFailed);
+            }
+        });
     }
 
     /**
@@ -1087,7 +1267,7 @@ public class GroupChatActivity extends BaseActivity {
                                 MediaLimits.format(originalBytes),
                                 MediaLimits.format(compressed)),
                         Toast.LENGTH_SHORT).show();
-                uploadGroupMediaWithRetry(Uri.fromFile(result.output), "video", 0);
+                uploadGroupMedia(Uri.fromFile(result.output), "video");
             });
         });
     }
