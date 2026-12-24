@@ -491,13 +491,13 @@ async function reserveDailyMediaMutation(env, cors, operation, holder) {
   if (operation !== 'upload' && operation !== 'delete') {
     return json({ error: 'Invalid media mutation operation' }, 400, cors);
   }
-  const defaultLimit = operation === 'upload' ? 120 : 80;
+  const defaultLimit = operation === 'upload' ? 120 : 150;
   const configuredLimit = operation === 'upload'
     ? safeInt(env.MAX_DAILY_MEDIA_UPLOADS || String(defaultLimit), defaultLimit)
     : safeInt(env.MAX_DAILY_MEDIA_DELETES || String(defaultLimit), defaultLimit);
   const limit = configuredLimit >= 1 && configuredLimit <= 10_000 ? configuredLimit : defaultLimit;
   const configuredHolderLimit = operation === 'upload'
-    ? safeInt(env.MAX_DAILY_MEDIA_UPLOADS_PER_HOLDER || '100', 100)
+    ? safeInt(env.MAX_DAILY_MEDIA_UPLOADS_PER_HOLDER || '20', 20)
     : safeInt(env.MAX_DAILY_MEDIA_DELETES_PER_HOLDER || '60', 60);
   const holderLimit = configuredHolderLimit >= 1 && configuredHolderLimit <= limit
     ? configuredHolderLimit : Math.min(20, limit);
@@ -691,7 +691,13 @@ async function getB2TotalBytes(b2, env) {
     for (const m of xml.matchAll(/<Size>(\d+)<\/Size>/g)) {
       total += safeInt(m[1]);
     }
-    continuationToken = xml.match(/<NextContinuationToken>([^<]+)<\/NextContinuationToken>/)?.[1] ?? '';
+    const rawToken = xml.match(/<NextContinuationToken>([^<]+)<\/NextContinuationToken>/)?.[1] ?? '';
+    continuationToken = rawToken
+      .replace(/&amp;/g, '&')
+      .replace(/&lt;/g, '<')
+      .replace(/&gt;/g, '>')
+      .replace(/&quot;/g, '"')
+      .replace(/&apos;/g, "'");
   } while (continuationToken);
   return total;
 }
@@ -882,7 +888,12 @@ export default {
       // Only the very first write to a key (no existing object, nothing to
       // protect yet) is unrestricted; every write after that is locked to
       // whichever holder's uploader tag was recorded on the object at PUT time.
-      const existing = await env.HOT_BUCKET.head(key).catch(() => null);
+      let existing;
+      try {
+        existing = await env.HOT_BUCKET.head(key);
+      } catch {
+        return respond({ error: 'Storage metadata lookup unavailable' }, 503);
+      }
       const existingUploader = existing?.customMetadata?.uploader;
       if (existingUploader && existingUploader !== cap.holder) {
         return respond({ error: 'Only the original uploader may overwrite this object' }, 403);
@@ -1159,7 +1170,8 @@ export default {
         b2Response = await b2.fetch(b2Url(env, key),
           rangeHeader ? { headers: { Range: rangeHeader } } : undefined);
       } catch (err) {
-        return respond({ error: 'B2 fetch failed', detail: err.message }, 502);
+        console.error('B2 fetch failed:', err?.name || 'Error');
+        return respond({ error: 'B2 fetch failed' }, 502);
       }
 
       if (b2Response.status === 416) {
@@ -1238,7 +1250,12 @@ export default {
       }
 
       // Check R2 first (files < 30 days old live only in R2).
-      const r2Head = await env.HOT_BUCKET.head(key).catch(() => null);
+      let r2Head;
+      try {
+        r2Head = await env.HOT_BUCKET.head(key);
+      } catch {
+        return respond({ error: 'Storage metadata lookup unavailable' }, 503);
+      }
 
       if (r2Head) {
         // S03-M2: a capability token only proves the caller participates in

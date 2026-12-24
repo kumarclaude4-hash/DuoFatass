@@ -78,7 +78,7 @@ Endpoints:
 | `GET` | `/status` | Health check — returns uptime and delivery stats |
 
 **Deploying:** Push to `main` → Render auto-deploys via Git integration.  
-**Logs:** [Render Dashboard](https://dashboard.render.com) → DuoFat service → Logs tab.
+**Logs:** [Render Dashboard](https://dashboard.render.com) → DuoShield push server → Logs tab.
 
 ---
 

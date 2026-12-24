@@ -68,10 +68,9 @@ jobs:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
   # ── SBOM ─────────────────────────────────────────────────────────────────────
-  # Publish a CycloneDX/SPDX software bill of materials for the repository as a
+  # Publish a CycloneDX software bill of materials for the repository as a
   # build artifact so downstream consumers (and incident response) can enumerate
-  # exactly what shipped. On push to main the SBOM is also attached to the
-  # Dependency-graph/Security tab via GitHub's dependency submission.
+  # exactly what shipped.
   sbom:
     name: Generate SBOM
     runs-on: ubuntu-latest
@@ -83,8 +82,8 @@ jobs:
         with:
           path: .
           format: cyclonedx-json
-          artifact-name: duoshield-sbom.cyclonedx.json
           output-file: duoshield-sbom.cyclonedx.json
+          upload-artifact: false
       - name: Upload SBOM artifact
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:

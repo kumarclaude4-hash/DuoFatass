@@ -298,9 +298,10 @@ function isInternalIpAddress(ip) {
   }
 
   const octets = addr.split(".");
-  if (octets.length !== 4) return true; // not an address we can reason about
-  const [a, b] = octets.map((o) => parseInt(o, 10));
-  if (!Number.isInteger(a) || !Number.isInteger(b)) return true;
+  if (octets.length !== 4) return false; // unrecognised — treat as public per doc contract
+  const nums = octets.map((o) => (/^\d{1,3}$/.test(o) ? Number(o) : NaN));
+  if (nums.some((n) => !Number.isInteger(n) || n < 0 || n > 255)) return false;
+  const [a, b] = nums;
   if (a === 10 || a === 127 || a === 0) return true;
   if (a === 172 && b >= 16 && b <= 31) return true;
   if (a === 192 && b === 168) return true;

@@ -431,11 +431,12 @@ jobs:
              `sha256sum -c SHA256SUMS` (or compare `sha256sum <file>.apk` to the list below).
           2. **Provenance** — confirm the APK was built by this repository's release
              workflow:
-             `gh attestation verify <file>.apk --repo ${{ github.repository }}`
+             `gh attestation verify <file>.apk --repo __REL_REPO__`
           3. **Signature** — check the signing certificate digest published below with
              `apksigner verify --print-certs <file>.apk`.
 
           EOF
+          sed -i "s|__REL_REPO__|${REL_REPO}|g" release-verify-body.md
 
           if [ -f release-verify.md ]; then
             cat release-verify.md >> release-verify-body.md

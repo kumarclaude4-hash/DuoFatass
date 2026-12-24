@@ -122,6 +122,10 @@ function createMintTokenRouteHandler(dependencies) {
         res.end("Too many requests — wait 60 s and retry");
         return;
       }
+      if (mintCooldown.size >= 50_000 && !mintCooldown.has(userId)) {
+        const oldestKey = mintCooldown.keys().next().value;
+        if (oldestKey !== undefined) mintCooldown.delete(oldestKey);
+      }
       mintCooldown.set(userId, timestamp);
       // Restore the previous value on every failure. Do not blindly delete a
       // pre-existing timestamp that may belong to a prior successful mint.
