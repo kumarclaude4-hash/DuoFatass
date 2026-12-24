@@ -148,6 +148,7 @@ public abstract class AppDatabase extends RoomDatabase {
             .addCallback(new RoomDatabase.Callback() {
                 @Override public void onCreate(SupportSQLiteDatabase db) {
                     createSearchIndex(db);
+                    createSecondaryIndices(db);
                 }
             })
             .build();
@@ -159,6 +160,18 @@ public abstract class AppDatabase extends RoomDatabase {
      * in every wipe or duress-logout path — otherwise the cached singleton points to
      * the deleted file and subsequent DAO calls silently fail or recreate a stale DB.
      */
+    private static void createSecondaryIndices(SupportSQLiteDatabase db) {
+        db.execSQL("CREATE INDEX IF NOT EXISTS index_messages_conversationId_timestamp ON messages (conversationId, timestamp)");
+        db.execSQL("CREATE INDEX IF NOT EXISTS index_messages_expiresAt ON messages (expiresAt)");
+        db.execSQL("CREATE INDEX IF NOT EXISTS index_messages_status_sender ON messages (status, sender)");
+        db.execSQL("CREATE INDEX IF NOT EXISTS index_group_members_groupId ON group_members (groupId)");
+        db.execSQL("CREATE INDEX IF NOT EXISTS index_groups_createdAt ON groups (createdAt)");
+        db.execSQL("CREATE INDEX IF NOT EXISTS index_call_history_startedAt ON call_history (startedAt)");
+        db.execSQL("CREATE INDEX IF NOT EXISTS index_contacts_displayName ON contacts (displayName)");
+        db.execSQL("CREATE INDEX IF NOT EXISTS index_signal_sessions_address ON signal_sessions (address)");
+        db.execSQL("CREATE INDEX IF NOT EXISTS index_outbox_messages_nextAttemptAt ON outbox_messages (nextAttemptAt)");
+    }
+
     public static synchronized void clearInstance() {
         if (instance != null) {
             try { instance.close(); } catch (Exception ignored) {}

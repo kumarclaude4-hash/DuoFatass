@@ -780,5 +780,10 @@ service cloud.firestore {
       allow read, write: if false;
     }
 
+    // Explicit catch-all deny for any unmatched collection or subcollection.
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
   }
 }

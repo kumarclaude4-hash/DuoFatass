@@ -144,8 +144,10 @@ public class MediaViewerActivity extends BaseActivity {
         picker.putExtra(ConversationListActivity.EXTRA_FORWARD_MEDIA_URL, mediaRef);
         picker.putExtra(ConversationListActivity.EXTRA_FORWARD_MEDIA_KEY, mediaKey);
         picker.putExtra(ConversationListActivity.EXTRA_FORWARD_MEDIA_TYPE, "video");
-        picker.putExtra(ConversationListActivity.EXTRA_FORWARD_TEXT,
-                getIntent().getStringExtra(EXTRA_CAPTION));
+        picker.putExtra(ConversationListActivity.EXTRA_FORWARD_MEDIA_CHUNKED, chunked);
+        String fwdCap = getIntent().getStringExtra(EXTRA_CAPTION);
+        picker.putExtra(ConversationListActivity.EXTRA_FORWARD_CAPTION, fwdCap != null ? fwdCap : "");
+        picker.putExtra(ConversationListActivity.EXTRA_FORWARD_TEXT, fwdCap);
         picker.putExtra(ConversationListActivity.EXTRA_FORWARD_TIMESTAMP,
                 getIntent().getLongExtra(EXTRA_TIMESTAMP, System.currentTimeMillis()));
         startActivity(picker);

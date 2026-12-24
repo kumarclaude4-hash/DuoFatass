@@ -226,9 +226,21 @@ public class ForcedDuressRotationActivity extends AppCompatActivity {
                 .setView(container)
                 .setCancelable(false) // mandatory screen — no dismiss-and-strand
                 .setPositiveButton("Confirm", (d, w) -> {
+                    long lockMs = PinManager.getLockoutRemainingMs(this);
+                    if (lockMs > 0) {
+                        long secs = Math.max(1L, (lockMs + 999L) / 1000L);
+                        Toast.makeText(this, "Too many attempts. Try again in " + secs + "s.",
+                                Toast.LENGTH_SHORT).show();
+                        return;
+                    }
                     String currentPin = etCurrent.getText().toString().trim();
                     bgExecutor.execute(() -> {
                         boolean authentic = PinManager.verifyPin(this, currentPin);
+                        if (authentic) {
+                            PinManager.clearFailedAttempts(this);
+                        } else {
+                            PinManager.recordFailedAttempt(this);
+                        }
                         boolean overlaps = authentic && (
                                 currentPin.equals(candidateCode)
                                         || currentPin.startsWith(candidateCode)

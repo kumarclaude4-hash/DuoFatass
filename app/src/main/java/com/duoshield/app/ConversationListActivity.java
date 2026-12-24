@@ -61,6 +61,8 @@ public class ConversationListActivity extends BaseActivity {
     public static final String EXTRA_FORWARD_MEDIA_URL = "forward_media_url";
     public static final String EXTRA_FORWARD_MEDIA_KEY = "forward_media_key";
     public static final String EXTRA_FORWARD_MEDIA_TYPE = "forward_media_type";
+    public static final String EXTRA_FORWARD_MEDIA_CHUNKED = "forward_media_chunked";
+    public static final String EXTRA_FORWARD_CAPTION = "forward_caption";
     public static final String EXTRA_FORWARD_TEXT = "forward_text";
     public static final String EXTRA_FORWARD_TIMESTAMP = "forward_timestamp";
 
@@ -676,6 +678,11 @@ public class ConversationListActivity extends BaseActivity {
                     getIntent().getLongExtra(EXTRA_FORWARD_TIMESTAMP, System.currentTimeMillis()),
                     true, url, type);
             source.setMediaKey(key);
+            source.setChunked(getIntent().getBooleanExtra(EXTRA_FORWARD_MEDIA_CHUNKED, false));
+            String fwdCaption = getIntent().getStringExtra(EXTRA_FORWARD_CAPTION);
+            if (fwdCaption != null) {
+                source.setCaption(fwdCaption);
+            }
             ForwardMessageHelper.forward(this, source, conv.id, myUid, conv.partnerUid);
             Toast.makeText(this, "Forwarding…", Toast.LENGTH_SHORT).show();
             finish();
