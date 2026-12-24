@@ -166,4 +166,20 @@
     <color name="classic_bubble_mine_border">#342E50</color>
     <color name="classic_bubble_theirs">#1E1A28</color>
     <color name="classic_bubble_theirs_border">#2A2638</color>
+
+    <!-- ══ Google Meet-style 1:1 Call palette ══ -->
+    <color name="ds_call_canvas">#131314</color>
+    <color name="ds_call_surface">#202124</color>
+    <color name="ds_call_dock_bg">#D9202124</color>
+    <color name="ds_call_dock_stroke">#26FFFFFF</color>
+    <color name="ds_call_btn_idle">#3C4043</color>
+    <color name="ds_call_btn_active_bg">#FFFFFF</color>
+    <color name="ds_call_btn_active_fg">#131314</color>
+    <color name="ds_call_btn_tonal_bg">#A8C7FA</color>
+    <color name="ds_call_btn_tonal_fg">#041E49</color>
+    <color name="ds_call_end_red">#EA4335</color>
+    <color name="ds_call_accept_green">#34A853</color>
+    <color name="ds_call_reconnecting_bg">#E63D2E14</color>
+    <color name="ds_call_reconnecting_fg">#FCD663</color>
+    <color name="ds_call_return_bar">#1E8E3E</color>
 </resources>

@@ -77,25 +77,25 @@ public class CallSessionPolicyTest {
         assertEquals("2:03:04", CallSessionPolicy.formatDuration(7_384_000));
     }
 
-    // ── CallPip.cropToPipAspect (9:16) ───────────────────────────────────────
+    // ── CallPip.cropToPipAspect (16:9 for 1:1 split tile) ────────────────────
 
     @Test public void crop_alreadyThePipAspect_isUnchanged() {
-        assertTrue(Arrays.equals(new int[]{0, 0, 900, 1600}, CallPip.cropToPipAspect(0, 0, 900, 1600)));
+        assertTrue(Arrays.equals(new int[]{0, 0, 1600, 900}, CallPip.cropToPipAspect(0, 0, 1600, 900)));
     }
 
     @Test public void crop_tooTall_trimsTopAndBottomCentred() {
-        // 900 x 2000 → 900 x 1600, 200 trimmed from each end.
-        assertTrue(Arrays.equals(new int[]{0, 200, 900, 1800}, CallPip.cropToPipAspect(0, 0, 900, 2000)));
+        // 1600 x 1300 → 1600 x 900, 200 trimmed from each end.
+        assertTrue(Arrays.equals(new int[]{0, 200, 1600, 1100}, CallPip.cropToPipAspect(0, 0, 1600, 1300)));
     }
 
     @Test public void crop_tooWide_trimsSidesCentred() {
-        // 1600 x 1600 → 900 x 1600, 350 trimmed from each side.
-        assertTrue(Arrays.equals(new int[]{350, 0, 1250, 1600}, CallPip.cropToPipAspect(0, 0, 1600, 1600)));
+        // 2000 x 900 → 1600 x 900, 200 trimmed from each side.
+        assertTrue(Arrays.equals(new int[]{200, 0, 1800, 900}, CallPip.cropToPipAspect(0, 0, 2000, 900)));
     }
 
     @Test public void crop_respectsOffsetOrigin() {
-        int[] c = CallPip.cropToPipAspect(100, 50, 1000, 2050);   // 900 x 2000 at (100, 50)
-        assertTrue(Arrays.equals(new int[]{100, 250, 1000, 1850}, c));
+        int[] c = CallPip.cropToPipAspect(100, 50, 1700, 1350);   // 1600 x 1300 at (100, 50)
+        assertTrue(Arrays.equals(new int[]{100, 250, 1700, 1150}, c));
     }
 
     @Test public void crop_emptyRect_isNull() {

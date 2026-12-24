@@ -1,7 +1,11 @@
 package com.duoshield.app.call;
 
+import android.animation.AnimatorSet;
+import android.animation.ObjectAnimator;
+import android.animation.ValueAnimator;
 import android.app.PictureInPictureParams;
 import android.content.Intent;
+import android.content.res.ColorStateList;
 import android.content.res.Configuration;
 import android.graphics.Rect;
 import android.util.TypedValue;
@@ -15,6 +19,7 @@ import android.view.MotionEvent;
 import android.view.View;
 import android.view.ViewGroup;
 import android.view.WindowManager;
+import android.view.animation.AccelerateDecelerateInterpolator;
 import android.view.animation.DecelerateInterpolator;
 import android.widget.FrameLayout;
 import android.widget.ImageView;
@@ -43,12 +48,17 @@ import android.Manifest;
 import android.content.pm.PackageManager;
 import android.os.PowerManager;
 import androidx.core.content.ContextCompat;
+import androidx.core.graphics.Insets;
+import androidx.core.view.ViewCompat;
+import androidx.core.view.WindowInsetsCompat;
+import androidx.core.widget.ImageViewCompat;
 
 import com.google.firebase.firestore.DocumentChange;
 import com.google.firebase.firestore.FirebaseFirestore;
 import com.google.firebase.firestore.ListenerRegistration;
 import org.webrtc.RendererCommon;
 import java.util.HashSet;
+import java.util.Locale;
 import java.util.Set;
 
 /**
@@ -129,6 +139,26 @@ public class CallActivity extends AppCompatActivity implements CallSession.UiHoo
     private TextView            tvPipPartnerName;
     private View                callControlsBar;
     private ImageView           btnChat;
+    private View                callTopStack;
+    private View                avatarPulseOuter;
+    private View                avatarPulseInner;
+    private TextView            tvCallE2eeLabel;
+    private View                pillReconnecting;
+    private View                pillAudioMuted;
+    private ImageView           ivSelfPipMuteBadge;
+    private TextView            tvPipLabel;
+    private TextView            tvChatUnreadBadge;
+    // System PiP 1:1 split-tile views
+    private View                callPipSplitContainer;
+    private SurfaceViewRenderer callPipLocalView;
+    private SurfaceViewRenderer callPipRemoteView;
+    private TextView            tvCallPipLocalInitial;
+    private TextView            tvCallPipRemoteInitial;
+    private TextView            tvCallPipRemoteLabel;
+    private ImageView           ivCallPipLocalMuteBadge;
+    private boolean             pipSplitInitialised = false;
+    private VideoTrack          pipSplitLocalTrack;
+    private VideoTrack          pipSplitRemoteTrack;
 
     // TURN quota warning banner
     private View     bannerTurnWarning;
@@ -188,6 +218,16 @@ public class CallActivity extends AppCompatActivity implements CallSession.UiHoo
     private boolean isCameraOff     = false;
     private boolean remoteCameraOff = false;
     private boolean isSpeakerOn     = false;
+    private boolean chromeVisible   = true;
+    private boolean isReconnecting  = false;
+    private boolean feedsSwapped    = false;
+    private int     unreadChatCount = 0;
+    private AnimatorSet avatarPulseAnimator;
+    private final Handler chromeHideHandler = new Handler(Looper.getMainLooper());
+    private static final long CHROME_AUTO_HIDE_MS = 5_000L;
+    private final Runnable chromeAutoHideRunnable = () -> {
+        if (canAutoHideChrome()) setChromeVisible(false, true);
+    };
     private boolean isCaller;
     private boolean isVideo;
     private String  partnerName;
@@ -238,13 +278,13 @@ public class CallActivity extends AppCompatActivity implements CallSession.UiHoo
         @Override
         public void run() {
             if (callStartMs > 0) {
-                long elapsed = (System.currentTimeMillis() - callStartMs) / 1000;
-                long min = elapsed / 60;
-                long sec = elapsed % 60;
-                String text = String.format(java.util.Locale.US, "%02d:%02d", min, sec);
+                String text = CallSessionPolicy.formatDuration(System.currentTimeMillis() - callStartMs);
                 if (tvCallDuration != null) {
                     tvCallDuration.setText(text);
                     tvCallDuration.setVisibility(View.VISIBLE);
+                }
+                if (tvCallE2eeLabel != null) {
+                    tvCallE2eeLabel.setText(" · Encrypted");
                 }
             }
             durationHandler.postDelayed(this, 1000);
@@ -409,9 +449,13 @@ public class CallActivity extends AppCompatActivity implements CallSession.UiHoo
                 Log.w(TAG, "Camera permission not granted — falling back to audio-only");
                 isVideo = false;
                 session.setVideo(false);
-                runOnUiThread(() -> Toast.makeText(CallActivity.this,
-                        "Camera unavailable — starting voice-only call",
-                        Toast.LENGTH_LONG).show());
+                runOnUiThread(() -> {
+                    if (btnCameraLayout != null) btnCameraLayout.setVisibility(View.GONE);
+                    if (localVideoPip != null) localVideoPip.setVisibility(View.GONE);
+                    Toast.makeText(CallActivity.this,
+                            "Camera unavailable — starting voice-only call",
+                            Toast.LENGTH_LONG).show();
+                });
             }
 
             if (isCaller) {
@@ -664,6 +708,8 @@ public class CallActivity extends AppCompatActivity implements CallSession.UiHoo
     /** In PiP only the remote video is shown; the full UI comes back when the window expands. */
     private void applyPipUi(boolean inPip) {
         if (inPip) {
+            chromeHideHandler.removeCallbacksAndMessages(null);
+            stopAvatarPulse();
             if (localVideoPip != null) pipSavedLocalVis = localVideoPip.getVisibility();
             if (bannerTurnWarning != null) pipSavedTurnVis = bannerTurnWarning.getVisibility();
             bannerDismissHandler.removeCallbacksAndMessages(null);
@@ -672,18 +718,50 @@ public class CallActivity extends AppCompatActivity implements CallSession.UiHoo
                 bannerNewMessage.setVisibility(View.GONE);
             }
             setCompactAvatar(true);
-            if (callHeader != null)         callHeader.setVisibility(View.GONE);
-            if (callControlsBar != null)    callControlsBar.setVisibility(View.GONE);
+            if (callHeader != null) {
+                callHeader.animate().cancel();
+                callHeader.setVisibility(View.GONE);
+            }
+            if (callControlsBar != null) {
+                callControlsBar.animate().cancel();
+                callControlsBar.setVisibility(View.GONE);
+            }
+            if (pillReconnecting != null)   pillReconnecting.setVisibility(View.GONE);
+            if (pillAudioMuted != null)     pillAudioMuted.setVisibility(View.GONE);
             if (localVideoPip != null)      localVideoPip.setVisibility(View.GONE);
             if (bannerTurnWarning != null)  bannerTurnWarning.setVisibility(View.GONE);
+            if (callPipSplitContainer != null && isVideo) {
+                if (remoteVideoView != null) remoteVideoView.setVisibility(View.GONE);
+                if (voiceOnlyBg != null)     voiceOnlyBg.setVisibility(View.GONE);
+                callPipSplitContainer.setVisibility(View.VISIBLE);
+                syncPipSplitTile();
+            }
         } else {
+            detachPipSplitSinks();
+            if (callPipSplitContainer != null) callPipSplitContainer.setVisibility(View.GONE);
             setCompactAvatar(false);
-            if (callHeader != null)         callHeader.setVisibility(View.VISIBLE);
-            if (callControlsBar != null)    callControlsBar.setVisibility(View.VISIBLE);
+            chromeVisible = true;
+            if (callHeader != null) {
+                callHeader.setAlpha(1f);
+                callHeader.setTranslationY(0f);
+                callHeader.setVisibility(View.VISIBLE);
+            }
+            if (callControlsBar != null) {
+                callControlsBar.setAlpha(1f);
+                callControlsBar.setTranslationY(0f);
+                callControlsBar.setVisibility(View.VISIBLE);
+            }
+            if (pillReconnecting != null) {
+                pillReconnecting.setVisibility(isReconnecting ? View.VISIBLE : View.GONE);
+            }
             if (localVideoPip != null) {
                 localVideoPip.setVisibility(isCameraOff ? View.GONE : pipSavedLocalVis);
             }
             if (bannerTurnWarning != null)  bannerTurnWarning.setVisibility(pipSavedTurnVis);
+            applyRemoteCameraUi();
+            updateSpeakerButtonIcon();
+            updateAvatarPulse();
+            scheduleChromeAutoHide();
             // Surface a chat message that arrived while in PiP (onResume() also does this when
             // it fires; the null-out below makes the two paths idempotent).
             if (pendingBannerPreview != null && !chatScreenOpen) {
@@ -707,6 +785,8 @@ public class CallActivity extends AppCompatActivity implements CallSession.UiHoo
         bannerDismissHandler.removeCallbacksAndMessages(null);
         noAnswerHandler.removeCallbacksAndMessages(null);
         chatRetryHandler.removeCallbacksAndMessages(null);
+        chromeHideHandler.removeCallbacksAndMessages(null);
+        stopAvatarPulse();
         if (chatMessageListener != null) { chatMessageListener.remove(); chatMessageListener = null; }
         // Cancel the TURN-credential wait if it hasn't fired yet.
         if (turnTimeoutHandler != null) turnTimeoutHandler.removeCallbacksAndMessages(null);
@@ -738,14 +818,93 @@ public class CallActivity extends AppCompatActivity implements CallSession.UiHoo
         }
     }
 
+    /** Lazily initialises the two side-by-side renderers used in system PiP 1:1 mode. */
+    private void initPipSplitRenderers() {
+        if (pipSplitInitialised || callManager == null) return;
+        if (callPipLocalView == null || callPipRemoteView == null) return;
+        EglBase eglBase = callManager.getEglBase();
+        if (eglBase == null) return;
+        callPipLocalView.setZOrderMediaOverlay(true);
+        callPipLocalView.init(eglBase.getEglBaseContext(), null);
+        callPipLocalView.setScalingType(RendererCommon.ScalingType.SCALE_ASPECT_FILL);
+        callPipLocalView.setEnableHardwareScaler(true);
+
+        callPipRemoteView.setZOrderMediaOverlay(true);
+        callPipRemoteView.init(eglBase.getEglBaseContext(), null);
+        callPipRemoteView.setScalingType(RendererCommon.ScalingType.SCALE_ASPECT_FILL);
+        callPipRemoteView.setEnableHardwareScaler(true);
+        pipSplitInitialised = true;
+    }
+
+    /** Binds local (left) and remote (right) tracks & overlays inside the 1:1 system PiP tile. */
+    private void syncPipSplitTile() {
+        if (!isInPictureInPictureMode() || callPipSplitContainer == null || callManager == null) return;
+        initPipSplitRenderers();
+        if (!pipSplitInitialised) return;
+
+        VideoTrack local  = isCameraOff ? null : callManager.getLocalVideoTrack();
+        VideoTrack remote = remoteCameraOff ? null : callManager.getRemoteVideoTrack();
+
+        attachPipSplitSink(true, local);
+        attachPipSplitSink(false, remote);
+
+        if (callPipLocalView != null) {
+            callPipLocalView.setMirror(callManager.isFrontCamera());
+            callPipLocalView.setVisibility(local != null ? View.VISIBLE : View.INVISIBLE);
+        }
+        if (tvCallPipLocalInitial != null) {
+            tvCallPipLocalInitial.setVisibility(local != null ? View.GONE : View.VISIBLE);
+        }
+        if (ivCallPipLocalMuteBadge != null) {
+            ivCallPipLocalMuteBadge.setVisibility(isMuted ? View.VISIBLE : View.GONE);
+        }
+        if (callPipRemoteView != null) {
+            callPipRemoteView.setMirror(false);
+            callPipRemoteView.setVisibility(remote != null ? View.VISIBLE : View.INVISIBLE);
+        }
+        if (tvCallPipRemoteInitial != null) {
+            tvCallPipRemoteInitial.setVisibility(remote != null ? View.GONE : View.VISIBLE);
+        }
+        if (tvCallPipRemoteLabel != null) {
+            tvCallPipRemoteLabel.setText(partnerName);
+        }
+    }
+
+    private void attachPipSplitSink(boolean localHalf, VideoTrack target) {
+        SurfaceViewRenderer view = localHalf ? callPipLocalView : callPipRemoteView;
+        VideoTrack current       = localHalf ? pipSplitLocalTrack : pipSplitRemoteTrack;
+        if (current == target || view == null) return;
+        if (current != null) {
+            try { current.removeSink(view); } catch (Exception ignored) { }
+        }
+        if (localHalf) pipSplitLocalTrack = null; else pipSplitRemoteTrack = null;
+        if (target == null) return;
+        try {
+            target.addSink(view);
+            if (localHalf) pipSplitLocalTrack = target; else pipSplitRemoteTrack = target;
+        } catch (Exception ignored) { }
+    }
+
+    private void detachPipSplitSinks() {
+        attachPipSplitSink(true, null);
+        attachPipSplitSink(false, null);
+    }
+
     /** Removes this screen's renderers from the live tracks without touching the tracks. */
     private void detachVideoSinks() {
+        detachPipSplitSinks();
         if (callManager == null) return;
         try {
             VideoTrack remote = callManager.getRemoteVideoTrack();
-            if (remote != null && remoteVideoView != null) remote.removeSink(remoteVideoView);
+            if (remote != null) {
+                if (remoteVideoView != null) remote.removeSink(remoteVideoView);
+                if (localVideoView  != null) remote.removeSink(localVideoView);
+            }
             VideoTrack local = callManager.getLocalVideoTrack();
-            if (local != null && localVideoView != null) local.removeSink(localVideoView);
+            if (local != null) {
+                if (localVideoView  != null) local.removeSink(localVideoView);
+                if (remoteVideoView != null) local.removeSink(remoteVideoView);
+            }
         } catch (IllegalStateException e) {
             // Track already disposed (call ended underneath us) — nothing left to detach from.
             Log.d(TAG, "detachVideoSinks: track already disposed");
@@ -856,15 +1015,29 @@ public class CallActivity extends AppCompatActivity implements CallSession.UiHoo
         updatePipParams();
     }
 
+    /** Applies Google Meet active/idle pill styling to a circular control button. */
+    private void styleToggleButton(ImageView btn, boolean active, int activeBgRes, int activeTint) {
+        if (btn == null) return;
+        btn.setBackgroundResource(active ? activeBgRes : R.drawable.bg_call_btn_circle);
+        ImageViewCompat.setImageTintList(btn,
+                ColorStateList.valueOf(active ? activeTint : 0xFFFFFFFF));
+        btn.setAlpha(1f);
+    }
+
     /** Mute / camera button state from the fields (used when adopting a call). */
     private void paintControlState() {
         if (btnMute != null) {
             btnMute.setImageResource(isMuted ? R.drawable.ic_mic_off : R.drawable.ic_mic);
-            btnMute.setAlpha(isMuted ? 0.5f : 1f);
+            styleToggleButton(btnMute, isMuted, R.drawable.bg_call_btn_active_white, 0xFF131314);
+            btnMute.setContentDescription(isMuted ? "Unmute microphone" : "Mute microphone");
+        }
+        if (ivSelfPipMuteBadge != null) {
+            ivSelfPipMuteBadge.setVisibility(isMuted && !feedsSwapped ? View.VISIBLE : View.GONE);
         }
         if (btnCamera != null) {
             btnCamera.setImageResource(isCameraOff ? R.drawable.ic_videocam_off : R.drawable.ic_videocam);
-            btnCamera.setAlpha(isCameraOff ? 0.5f : 1f);
+            styleToggleButton(btnCamera, isCameraOff, R.drawable.bg_call_btn_active_white, 0xFF131314);
+            btnCamera.setContentDescription(isCameraOff ? "Turn camera on" : "Turn camera off");
         }
         if (isCameraOff && localVideoPip != null) localVideoPip.setVisibility(View.GONE);
     }
@@ -877,8 +1050,13 @@ public class CallActivity extends AppCompatActivity implements CallSession.UiHoo
             isMuted = muted;
             if (btnMute != null) {
                 btnMute.setImageResource(muted ? R.drawable.ic_mic_off : R.drawable.ic_mic);
-                btnMute.setAlpha(muted ? 0.5f : 1f);
+                styleToggleButton(btnMute, muted, R.drawable.bg_call_btn_active_white, 0xFF131314);
+                btnMute.setContentDescription(muted ? "Unmute microphone" : "Mute microphone");
             }
+            if (ivSelfPipMuteBadge != null) {
+                ivSelfPipMuteBadge.setVisibility(muted && !feedsSwapped ? View.VISIBLE : View.GONE);
+            }
+            if (isInPictureInPictureMode()) syncPipSplitTile();
             updatePipParams();
         });
     }
@@ -924,6 +1102,30 @@ public class CallActivity extends AppCompatActivity implements CallSession.UiHoo
         tvPipPartnerName      = findViewById(R.id.tvPipPartnerName);
         callControlsBar       = findViewById(R.id.callControlsBar);
         btnChat               = findViewById(R.id.btnChat);
+        callTopStack          = findViewById(R.id.callTopStack);
+        avatarPulseOuter      = findViewById(R.id.avatarPulseOuter);
+        avatarPulseInner      = findViewById(R.id.avatarPulseInner);
+        tvCallE2eeLabel       = findViewById(R.id.tvCallE2eeLabel);
+        pillReconnecting      = findViewById(R.id.pillReconnecting);
+        pillAudioMuted        = findViewById(R.id.pillAudioMuted);
+        ivSelfPipMuteBadge    = findViewById(R.id.ivSelfPipMuteBadge);
+        tvPipLabel            = findViewById(R.id.tvPipLabel);
+        tvChatUnreadBadge     = findViewById(R.id.tvChatUnreadBadge);
+        callPipSplitContainer   = findViewById(R.id.callPipSplitContainer);
+        callPipLocalView        = findViewById(R.id.callPipLocalView);
+        callPipRemoteView       = findViewById(R.id.callPipRemoteView);
+        tvCallPipLocalInitial   = findViewById(R.id.tvCallPipLocalInitial);
+        tvCallPipRemoteInitial  = findViewById(R.id.tvCallPipRemoteInitial);
+        tvCallPipRemoteLabel    = findViewById(R.id.tvCallPipRemoteLabel);
+        ivCallPipLocalMuteBadge = findViewById(R.id.ivCallPipLocalMuteBadge);
+
+        applySystemBarInsets();
+        if (remoteVideoView != null) {
+            remoteVideoView.setOnClickListener(v -> toggleChrome());
+        }
+        if (pillAudioMuted != null) {
+            pillAudioMuted.setOnClickListener(v -> restoreMutedAudio());
+        }
 
         // TURN banner
         bannerTurnWarning = findViewById(R.id.bannerTurnWarning);
@@ -946,15 +1148,38 @@ public class CallActivity extends AppCompatActivity implements CallSession.UiHoo
         }
 
         // Populate static text
+        String partnerInitial = partnerName.substring(0, 1).toUpperCase(Locale.US);
         tvCallPartnerName.setText(partnerName);
-        tvCallAvatarInitial.setText(partnerName.substring(0, 1).toUpperCase());
+        tvCallAvatarInitial.setText(partnerInitial);
+        if (tvCallPipRemoteInitial != null) tvCallPipRemoteInitial.setText(partnerInitial);
+        if (tvCallPipRemoteLabel != null)   tvCallPipRemoteLabel.setText(partnerName);
 
-        // Camera, flip, and chat buttons are only relevant in video calls
-        if (isVideo) {
+        // In-call chat works for both voice and video calls (pure Firestore).
+        if (btnChatLayout != null) btnChatLayout.setVisibility(View.VISIBLE);
+        if (isVideo && btnCameraLayout != null) {
             btnCameraLayout.setVisibility(View.VISIBLE);
-            if (btnChatLayout          != null) btnChatLayout.setVisibility(View.VISIBLE);
-            // btnFlipLayout lives inside localVideoPip; visible once PiP appears
         }
+        paintControlState();
+        updateChatUnreadBadge();
+    }
+
+    private void applySystemBarInsets() {
+        View root = findViewById(R.id.callRoot);
+        if (root == null) return;
+        final int baseTopPad = callTopStack != null ? callTopStack.getPaddingTop() : 0;
+        final int baseBottomPad = callControlsBar != null ? callControlsBar.getPaddingBottom() : 0;
+        ViewCompat.setOnApplyWindowInsetsListener(root, (v, insets) -> {
+            Insets bars = insets.getInsets(WindowInsetsCompat.Type.systemBars());
+            if (callTopStack != null) {
+                callTopStack.setPadding(callTopStack.getPaddingLeft(), baseTopPad + bars.top,
+                        callTopStack.getPaddingRight(), callTopStack.getPaddingBottom());
+            }
+            if (callControlsBar != null) {
+                callControlsBar.setPadding(callControlsBar.getPaddingLeft(), callControlsBar.getPaddingTop(),
+                        callControlsBar.getPaddingRight(), baseBottomPad + bars.bottom);
+            }
+            return insets;
+        });
     }
 
     // ── Button listeners ─────────────────────────────────────────────────────��
@@ -984,22 +1209,34 @@ public class CallActivity extends AppCompatActivity implements CallSession.UiHoo
 
         // Camera toggle (video calls only) — turns camera on/off
         btnCamera.setOnClickListener(v -> {
+            if (callManager == null) return;
             isCameraOff = !isCameraOff;
             if (session != null) session.setCameraOff(isCameraOff);
             callManager.setCameraEnabled(!isCameraOff);
-            btnCamera.setImageResource(isCameraOff ? R.drawable.ic_videocam_off : R.drawable.ic_videocam);
-            btnCamera.setAlpha(isCameraOff ? 0.5f : 1f);
-            localVideoPip.setVisibility(isCameraOff ? View.GONE : View.VISIBLE);
+            if (isCameraOff && feedsSwapped) {
+                feedsSwapped = false;
+                rebindVideoFeeds();
+            }
+            paintControlState();
+            if (localVideoPip != null) {
+                localVideoPip.setVisibility(isCameraOff ? View.GONE : View.VISIBLE);
+            }
+            scheduleChromeAutoHide();
         });
 
         // End call
         btnEndCall.setOnClickListener(v -> endCall());
 
         // Audio output — opens a bottom-sheet picker instead of simple toggle
-        btnSpeaker.setOnClickListener(v -> showAudioOutputPicker());
+        btnSpeaker.setOnClickListener(v -> {
+            scheduleChromeAutoHide();
+            showAudioOutputPicker();
+        });
 
         // Flip camera (PiP button — visible when local video is live)
-        btnFlipCamera.setOnClickListener(v -> callManager.flipCamera());
+        btnFlipCamera.setOnClickListener(v -> {
+            if (callManager != null) callManager.flipCamera();
+        });
 
         // Flip camera (controls-bar button — always accessible in video calls)
 
@@ -1058,10 +1295,12 @@ public class CallActivity extends AppCompatActivity implements CallSession.UiHoo
                     }
                     if (moved[0]) {
                         View parent  = (View) v.getParent();
-                        float newX   = Math.max(0, Math.min(
-                                event.getRawX() + dX[0], parent.getWidth()  - v.getWidth()));
-                        float newY   = Math.max(0, Math.min(
-                                event.getRawY() + dY[0], parent.getHeight() - v.getHeight()));
+                        float margin = dp(12);
+                        float minY   = getPipSafeTop(margin);
+                        float maxY   = Math.max(minY, getPipSafeBottom(parent, v, margin));
+                        float maxX   = Math.max(margin, parent.getWidth() - v.getWidth() - margin);
+                        float newX   = Math.max(margin, Math.min(event.getRawX() + dX[0], maxX));
+                        float newY   = Math.max(minY, Math.min(event.getRawY() + dY[0], maxY));
                         v.setX(newX);
                         v.setY(newY);
                     }
@@ -1071,27 +1310,40 @@ public class CallActivity extends AppCompatActivity implements CallSession.UiHoo
                 case MotionEvent.ACTION_UP:
                 case MotionEvent.ACTION_CANCEL:
                     if (!moved[0]) {
-                        // Pure tap — forward to the flip-camera button if the
-                        // finger landed inside its bounds.
-                        if (btnFlipCamera != null) {
-                            float relX = event.getX() - btnFlipCamera.getLeft();
-                            float relY = event.getY() - btnFlipCamera.getTop();
-                            if (relX >= 0 && relX <= btnFlipCamera.getWidth()
-                                    && relY >= 0 && relY <= btnFlipCamera.getHeight()) {
+                        // Pure tap — check flip-camera button using screen coordinates
+                        // (btnFlipCamera is nested inside btnFlipLayout, so getLeft/getTop
+                        // are relative to btnFlipLayout, not localVideoPip).
+                        if (btnFlipCamera != null && btnFlipCamera.getVisibility() == View.VISIBLE) {
+                            int[] loc = new int[2];
+                            btnFlipCamera.getLocationOnScreen(loc);
+                            float rx = event.getRawX();
+                            float ry = event.getRawY();
+                            int pad = dp(8);
+                            if (rx >= loc[0] - pad && rx <= loc[0] + btnFlipCamera.getWidth() + pad
+                                    && ry >= loc[1] - pad && ry <= loc[1] + btnFlipCamera.getHeight() + pad) {
                                 btnFlipCamera.performClick();
+                                return true;
                             }
                         }
+                        swapVideoFeeds();
                         return true;
                     }
-                    // Snap to nearest vertical edge, WhatsApp-style.
+                    // Snap to nearest of the 4 safe corners (Google Meet style).
                     View parent  = (View) v.getParent();
-                    float margin = 16f * getResources().getDisplayMetrics().density;
+                    float margin = dp(16);
+                    float minY   = getPipSafeTop(margin);
+                    float maxY   = Math.max(minY, getPipSafeBottom(parent, v, margin));
                     float pipCX  = v.getX() + v.getWidth() / 2f;
+                    float pipCY  = v.getY() + v.getHeight() / 2f;
                     float snapX  = (pipCX < parent.getWidth() / 2f)
                             ? margin
-                            : parent.getWidth() - v.getWidth() - margin;
+                            : Math.max(margin, parent.getWidth() - v.getWidth() - margin);
+                    float snapY  = (pipCY < (minY + maxY) / 2f + v.getHeight() / 2f)
+                            ? minY
+                            : maxY;
                     v.animate()
                             .x(snapX)
+                            .y(snapY)
                             .setDuration(250)
                             .setInterpolator(new DecelerateInterpolator())
                             .withLayer() // smooth composite over SurfaceViewRenderer
@@ -1102,6 +1354,136 @@ public class CallActivity extends AppCompatActivity implements CallSession.UiHoo
         });
     }
 
+    private float getPipSafeTop(float margin) {
+        if (callTopStack != null && callTopStack.getBottom() > 0) {
+            return callTopStack.getBottom() + dp(8);
+        }
+        return dp(76) + margin;
+    }
+
+    private float getPipSafeBottom(View parent, View pip, float margin) {
+        if (callControlsBar != null && callControlsBar.getTop() > 0) {
+            return callControlsBar.getTop() - pip.getHeight() - dp(8);
+        }
+        return parent.getHeight() - pip.getHeight() - dp(120);
+    }
+
+    /** Tap-to-swap local & remote video feeds (Google Meet style). */
+    private void swapVideoFeeds() {
+        if (callManager == null || !isVideo || isCameraOff || remoteCameraOff) return;
+        if (callManager.getLocalVideoTrack() == null || callManager.getRemoteVideoTrack() == null) return;
+        feedsSwapped = !feedsSwapped;
+        rebindVideoFeeds();
+    }
+
+    private void rebindVideoFeeds() {
+        if (callManager == null || remoteVideoView == null || localVideoView == null) return;
+        detachVideoSinks();
+        VideoTrack local = callManager.getLocalVideoTrack();
+        VideoTrack remote = callManager.getRemoteVideoTrack();
+        boolean frontMirror = callManager.isFrontCamera();
+        try {
+            if (feedsSwapped && local != null && remote != null) {
+                local.addSink(remoteVideoView);
+                remote.addSink(localVideoView);
+                remoteVideoView.setMirror(frontMirror);
+                localVideoView.setMirror(false);
+            } else {
+                feedsSwapped = false;
+                if (remote != null) remote.addSink(remoteVideoView);
+                if (local != null)  local.addSink(localVideoView);
+                remoteVideoView.setMirror(false);
+                localVideoView.setMirror(frontMirror);
+            }
+        } catch (IllegalStateException e) {
+            Log.d(TAG, "rebindVideoFeeds: track already disposed");
+        }
+        if (tvPipLabel != null) {
+            tvPipLabel.setText(feedsSwapped ? partnerName : "You");
+        }
+        if (ivSelfPipMuteBadge != null) {
+            ivSelfPipMuteBadge.setVisibility(isMuted && !feedsSwapped ? View.VISIBLE : View.GONE);
+        }
+    }
+
+    // ── Meet tap-to-hide chrome ───────────────────────────────────────────────
+
+    private boolean canAutoHideChrome() {
+        if (!isVideo || isInPictureInPictureMode() || isReconnecting) return false;
+        if (callManager == null || callManager.getCurrentState() != CallManager.CallState.CONNECTED) return false;
+        return remoteVideoView != null && remoteVideoView.getVisibility() == View.VISIBLE;
+    }
+
+    private void toggleChrome() {
+        if (!canAutoHideChrome()) return;
+        setChromeVisible(!chromeVisible, true);
+    }
+
+    private void setChromeVisible(boolean visible, boolean animate) {
+        chromeVisible = visible;
+        chromeHideHandler.removeCallbacks(chromeAutoHideRunnable);
+        if (isInPictureInPictureMode()) return;
+
+        float targetAlpha = visible ? 1f : 0f;
+        float headerTy = visible ? 0f : -dp(24);
+        float dockTy = visible ? 0f : dp(36);
+        long dur = animate ? 220L : 0L;
+
+        if (callHeader != null) {
+            callHeader.animate().cancel();
+            if (visible) callHeader.setVisibility(View.VISIBLE);
+            callHeader.animate()
+                    .alpha(targetAlpha)
+                    .translationY(headerTy)
+                    .setDuration(dur)
+                    .setInterpolator(new DecelerateInterpolator())
+                    .withEndAction(() -> {
+                        if (!chromeVisible && callHeader != null) {
+                            callHeader.setVisibility(View.INVISIBLE);
+                        }
+                    })
+                    .start();
+        }
+        if (callControlsBar != null) {
+            callControlsBar.animate().cancel();
+            if (visible) callControlsBar.setVisibility(View.VISIBLE);
+            callControlsBar.animate()
+                    .alpha(targetAlpha)
+                    .translationY(dockTy)
+                    .setDuration(dur)
+                    .setInterpolator(new DecelerateInterpolator())
+                    .withEndAction(() -> {
+                        if (!chromeVisible && callControlsBar != null) {
+                            callControlsBar.setVisibility(View.INVISIBLE);
+                        }
+                    })
+                    .start();
+        }
+        if (visible) {
+            scheduleChromeAutoHide();
+        }
+    }
+
+    private void scheduleChromeAutoHide() {
+        chromeHideHandler.removeCallbacks(chromeAutoHideRunnable);
+        if (chromeVisible && canAutoHideChrome()) {
+            chromeHideHandler.postDelayed(chromeAutoHideRunnable, CHROME_AUTO_HIDE_MS);
+        }
+    }
+
+    private void restoreMutedAudio() {
+        AudioRouteController.Kind target = isVideo
+                ? AudioRouteController.Kind.SPEAKER
+                : AudioRouteController.Kind.EARPIECE;
+        if (!applyRouteKind(target)) {
+            applyRouteKind(AudioRouteController.Kind.SPEAKER);
+        }
+        AudioRouteController routes = audioRoutes();
+        isSpeakerOn = routes != null && routes.currentKind() == AudioRouteController.Kind.SPEAKER;
+        if (session != null) session.setSpeakerPreferred(isSpeakerOn);
+        updateSpeakerButtonIcon();
+    }
+
     // ── Audio setup ───────────────────────────────────────────────────────────
 
     private void updateSpeakerButtonIcon() {
@@ -1110,14 +1492,35 @@ public class CallActivity extends AppCompatActivity implements CallSession.UiHoo
         if (routes == null) return;
         // Read the live route back from the framework rather than a local boolean, so the icon
         // cannot drift from what the device is actually playing through.
+        AudioRouteController.Kind kind = routes.currentKind();
         int iconRes;
-        switch (routes.currentKind()) {
+        switch (kind) {
             case BLUETOOTH: iconRes = R.drawable.ic_bluetooth_audio; break;
             case SPEAKER:   iconRes = R.drawable.ic_speaker_on;      break;
+            case WIRED:     iconRes = R.drawable.ic_headset;         break;
             case MUTED:     iconRes = R.drawable.ic_volume_off;      break;
             default:        iconRes = R.drawable.ic_call_phone;      break;
         }
         btnSpeaker.setImageResource(iconRes);
+        if (kind == AudioRouteController.Kind.SPEAKER || kind == AudioRouteController.Kind.BLUETOOTH) {
+            styleToggleButton(btnSpeaker, true, R.drawable.bg_call_btn_active_tonal, 0xFF041E49);
+        } else if (kind == AudioRouteController.Kind.MUTED) {
+            styleToggleButton(btnSpeaker, true, R.drawable.bg_call_btn_red, 0xFFFFFFFF);
+        } else {
+            styleToggleButton(btnSpeaker, false, R.drawable.bg_call_btn_circle, 0xFFFFFFFF);
+        }
+        if (pillAudioMuted != null) {
+            pillAudioMuted.setVisibility(kind == AudioRouteController.Kind.MUTED && !isInPictureInPictureMode()
+                    ? View.VISIBLE : View.GONE);
+        }
+        // Only engage the ear-proximity screen-off lock during voice calls routed to the earpiece.
+        if (!isVideo) {
+            if (kind == AudioRouteController.Kind.EARPIECE && isCallActive() && isActivityVisible) {
+                acquireProximityWakeLock();
+            } else {
+                releaseProximityWakeLock();
+            }
+        }
     }
     private AudioRouteController audioRoutes() {
         return callManager != null ? callManager.audioRoute() : null;
@@ -1148,7 +1551,7 @@ public class CallActivity extends AppCompatActivity implements CallSession.UiHoo
             case SPEAKER:   return R.drawable.ic_speaker_on;
             case BLUETOOTH: return R.drawable.ic_bluetooth_audio;
             case MUTED:     return R.drawable.ic_volume_off;
-            case WIRED:
+            case WIRED:     return R.drawable.ic_headset;
             case EARPIECE:
             default:        return R.drawable.ic_call_phone;
         }
@@ -1316,10 +1719,18 @@ public class CallActivity extends AppCompatActivity implements CallSession.UiHoo
     private void addAudioOutputItem(LinearLayout container, int iconRes,
                                     String label, boolean checked, Runnable onClick) {
         View item = getLayoutInflater().inflate(R.layout.item_audio_output, container, false);
-        ((ImageView) item.findViewById(R.id.ivAudioIcon)).setImageResource(iconRes);
-        ((TextView)  item.findViewById(R.id.tvAudioLabel)).setText(label);
-        item.findViewById(R.id.ivAudioCheck)
-                .setVisibility(checked ? View.VISIBLE : View.GONE);
+        ImageView ivIcon  = item.findViewById(R.id.ivAudioIcon);
+        TextView  tvLabel = item.findViewById(R.id.tvAudioLabel);
+        ImageView ivCheck = item.findViewById(R.id.ivAudioCheck);
+        ivIcon.setImageResource(iconRes);
+        tvLabel.setText(label);
+        ivCheck.setVisibility(checked ? View.VISIBLE : View.GONE);
+        if (checked) {
+            item.setBackgroundResource(R.drawable.bg_audio_row_selected);
+            ImageViewCompat.setImageTintList(ivIcon, ColorStateList.valueOf(0xFFA8C7FA));
+            ImageViewCompat.setImageTintList(ivCheck, ColorStateList.valueOf(0xFFA8C7FA));
+            tvLabel.setTextColor(0xFFA8C7FA);
+        }
         item.setOnClickListener(v -> onClick.run());
         container.addView(item);
     }
@@ -1469,8 +1880,20 @@ public class CallActivity extends AppCompatActivity implements CallSession.UiHoo
      */
     private void deliverNewMessageBanner(String preview) {
         if (chatScreenOpen) return;
+        unreadChatCount++;
+        updateChatUnreadBadge();
         if (!isActivityVisible || isInPictureInPictureMode()) { pendingBannerPreview = preview; return; }
         showNewMessageBanner(preview);
+    }
+
+    private void updateChatUnreadBadge() {
+        if (tvChatUnreadBadge == null) return;
+        if (unreadChatCount <= 0) {
+            tvChatUnreadBadge.setVisibility(View.GONE);
+        } else {
+            tvChatUnreadBadge.setText(unreadChatCount > 9 ? "9+" : String.valueOf(unreadChatCount));
+            tvChatUnreadBadge.setVisibility(View.VISIBLE);
+        }
     }
 
     /**
@@ -1519,6 +1942,8 @@ public class CallActivity extends AppCompatActivity implements CallSession.UiHoo
         // onResume() when the user comes back to the call.
         chatScreenOpen       = true;
         pendingBannerPreview = null;
+        unreadChatCount      = 0;
+        updateChatUnreadBadge();
         // Opening chat is not "leaving the call": keep it out of PiP.
         suppressAutoPip      = true;
         updatePipParams();
@@ -1602,9 +2027,29 @@ public class CallActivity extends AppCompatActivity implements CallSession.UiHoo
 
 
     @Override
+    public void onReconnectingChanged(boolean reconnecting) {
+        runOnUiThread(() -> {
+            isReconnecting = reconnecting;
+            if (pillReconnecting != null) {
+                pillReconnecting.setVisibility(reconnecting && !isInPictureInPictureMode()
+                        ? View.VISIBLE : View.GONE);
+            }
+            if (reconnecting) {
+                setChromeVisible(true, true);
+            } else {
+                scheduleChromeAutoHide();
+            }
+        });
+    }
+
+    @Override
     public void onRemoteVideoTrack(VideoTrack track) {
         runOnUiThread(() -> {
-            track.addSink(remoteVideoView);
+            if (feedsSwapped && localVideoView != null) {
+                track.addSink(localVideoView);
+            } else if (remoteVideoView != null) {
+                track.addSink(remoteVideoView);
+            }
             applyRemoteCameraUi();
         });
     }
@@ -1628,6 +2073,18 @@ public class CallActivity extends AppCompatActivity implements CallSession.UiHoo
     private void applyRemoteCameraUi() {
         boolean hasTrack = callManager != null && callManager.getRemoteVideoTrack() != null;
         boolean showVideo = CallSessionPolicy.shouldShowRemoteVideo(hasTrack, remoteCameraOff);
+        if (!showVideo && feedsSwapped) {
+            feedsSwapped = false;
+            rebindVideoFeeds();
+        }
+        if (isInPictureInPictureMode() && callPipSplitContainer != null && isVideo) {
+            if (remoteVideoView != null) remoteVideoView.setVisibility(View.GONE);
+            if (voiceOnlyBg != null)     voiceOnlyBg.setVisibility(View.GONE);
+            callPipSplitContainer.setVisibility(View.VISIBLE);
+            syncPipSplitTile();
+            updatePipParams();
+            return;
+        }
         if (remoteVideoView != null) {
             remoteVideoView.setVisibility(showVideo ? View.VISIBLE : View.GONE);
         }
@@ -1638,11 +2095,14 @@ public class CallActivity extends AppCompatActivity implements CallSession.UiHoo
                 && callManager.getCurrentState() == CallManager.CallState.CONNECTED) {
             String statusText = remoteCameraOff ? "Camera off" : "";
             if (tvCallStatus != null) tvCallStatus.setText(statusText);
-            if (tvCallStatusOverlay != null) {
-                tvCallStatusOverlay.setText(statusText);
-                tvCallStatusOverlay.setVisibility(statusText.isEmpty() ? View.GONE : View.VISIBLE);
-            }
+            updateStatusOverlay(statusText);
         }
+        if (showVideo) {
+            scheduleChromeAutoHide();
+        } else {
+            setChromeVisible(true, false);
+        }
+        updateAvatarPulse();
         updatePipParams();
     }
 
@@ -1650,17 +2110,31 @@ public class CallActivity extends AppCompatActivity implements CallSession.UiHoo
     public void onLocalVideoTrack(VideoTrack track) {
         runOnUiThread(() -> {
             if (isInPictureInPictureMode()) {
-                pipSavedLocalVis = View.VISIBLE;   // shown when the window expands
-            } else {
+                pipSavedLocalVis = isCameraOff ? View.GONE : View.VISIBLE;
+            } else if (!isCameraOff && localVideoPip != null) {
                 localVideoPip.setVisibility(View.VISIBLE);
             }
-            track.addSink(localVideoView);
+            if (feedsSwapped && remoteVideoView != null) {
+                track.addSink(remoteVideoView);
+            } else if (localVideoView != null) {
+                track.addSink(localVideoView);
+            }
+            if (isInPictureInPictureMode()) syncPipSplitTile();
         });
     }
 
     @Override
     public void onLocalMirrorChanged(boolean mirror) {
-        runOnUiThread(() -> localVideoView.setMirror(mirror));
+        runOnUiThread(() -> {
+            if (feedsSwapped) {
+                if (remoteVideoView != null) remoteVideoView.setMirror(mirror);
+            } else {
+                if (localVideoView != null) localVideoView.setMirror(mirror);
+            }
+            if (callPipLocalView != null && pipSplitInitialised) {
+                callPipLocalView.setMirror(mirror);
+            }
+        });
     }
 
     /**
@@ -1718,11 +2192,78 @@ public class CallActivity extends AppCompatActivity implements CallSession.UiHoo
                 break;
             default: statusText = ""; break;
         }
-        if (tvCallStatus        != null) tvCallStatus.setText(statusText);
-        if (tvCallStatusOverlay != null) {
-            tvCallStatusOverlay.setText(statusText);
-            tvCallStatusOverlay.setVisibility(statusText.isEmpty() ? View.GONE : View.VISIBLE);
+        if (tvCallStatus != null) tvCallStatus.setText(statusText);
+        updateStatusOverlay(statusText);
+        updateAvatarPulse();
+        if (state == CallManager.CallState.CONNECTED) {
+            scheduleChromeAutoHide();
+        } else {
+            chromeHideHandler.removeCallbacks(chromeAutoHideRunnable);
         }
+    }
+
+    /** Only show the floating status chip when the full-screen voice canvas isn't already showing it. */
+    private void updateStatusOverlay(String statusText) {
+        if (tvCallStatusOverlay == null) return;
+        boolean voiceCanvasVisible = voiceOnlyBg != null && voiceOnlyBg.getVisibility() == View.VISIBLE;
+        if (statusText == null || statusText.isEmpty() || voiceCanvasVisible) {
+            tvCallStatusOverlay.setVisibility(View.GONE);
+        } else {
+            tvCallStatusOverlay.setText(statusText);
+            tvCallStatusOverlay.setVisibility(View.VISIBLE);
+        }
+    }
+
+    private void updateAvatarPulse() {
+        boolean shouldPulse = voiceOnlyBg != null
+                && voiceOnlyBg.getVisibility() == View.VISIBLE
+                && !isInPictureInPictureMode()
+                && (callManager == null || isCallActive());
+        if (shouldPulse) {
+            startAvatarPulse();
+        } else {
+            stopAvatarPulse();
+        }
+    }
+
+    private void startAvatarPulse() {
+        if (avatarPulseOuter == null || avatarPulseInner == null) return;
+        if (avatarPulseAnimator != null && avatarPulseAnimator.isRunning()) return;
+
+        ObjectAnimator innerScaleX = ObjectAnimator.ofFloat(avatarPulseInner, View.SCALE_X, 0.88f, 1.15f);
+        ObjectAnimator innerScaleY = ObjectAnimator.ofFloat(avatarPulseInner, View.SCALE_Y, 0.88f, 1.15f);
+        ObjectAnimator innerAlpha  = ObjectAnimator.ofFloat(avatarPulseInner, View.ALPHA, 0.45f, 0.0f);
+        for (ObjectAnimator a : new ObjectAnimator[]{innerScaleX, innerScaleY, innerAlpha}) {
+            a.setDuration(1600);
+            a.setRepeatCount(ValueAnimator.INFINITE);
+            a.setRepeatMode(ValueAnimator.RESTART);
+        }
+
+        ObjectAnimator outerScaleX = ObjectAnimator.ofFloat(avatarPulseOuter, View.SCALE_X, 0.92f, 1.24f);
+        ObjectAnimator outerScaleY = ObjectAnimator.ofFloat(avatarPulseOuter, View.SCALE_Y, 0.92f, 1.24f);
+        ObjectAnimator outerAlpha  = ObjectAnimator.ofFloat(avatarPulseOuter, View.ALPHA, 0.28f, 0.0f);
+        for (ObjectAnimator a : new ObjectAnimator[]{outerScaleX, outerScaleY, outerAlpha}) {
+            a.setDuration(1600);
+            a.setStartDelay(360);
+            a.setRepeatCount(ValueAnimator.INFINITE);
+            a.setRepeatMode(ValueAnimator.RESTART);
+        }
+
+        avatarPulseAnimator = new AnimatorSet();
+        avatarPulseAnimator.setInterpolator(new AccelerateDecelerateInterpolator());
+        avatarPulseAnimator.playTogether(
+                innerScaleX, innerScaleY, innerAlpha,
+                outerScaleX, outerScaleY, outerAlpha);
+        avatarPulseAnimator.start();
+    }
+
+    private void stopAvatarPulse() {
+        if (avatarPulseAnimator != null) {
+            avatarPulseAnimator.cancel();
+            avatarPulseAnimator = null;
+        }
+        if (avatarPulseOuter != null) avatarPulseOuter.setAlpha(0f);
+        if (avatarPulseInner != null) avatarPulseInner.setAlpha(0f);
     }
 
     // ── Foreground service lifecycle ──────────────────────────────────────────
@@ -1756,6 +2297,9 @@ public class CallActivity extends AppCompatActivity implements CallSession.UiHoo
      */
     private void acquireProximityWakeLock() {
         if (isVideo) return;
+        AudioRouteController routes = audioRoutes();
+        if (routes != null && routes.currentKind() != AudioRouteController.Kind.EARPIECE) return;
+        if (proximityWakeLock != null && proximityWakeLock.isHeld()) return;
         PowerManager pm = (PowerManager) getSystemService(POWER_SERVICE);
         if (pm == null) return;
         if (pm.isWakeLockLevelSupported(PowerManager.PROXIMITY_SCREEN_OFF_WAKE_LOCK)) {
@@ -1789,6 +2333,11 @@ public class CallActivity extends AppCompatActivity implements CallSession.UiHoo
         try {
             if (remoteVideoView != null) remoteVideoView.release();
             if (localVideoView  != null) localVideoView.release();
+            if (pipSplitInitialised) {
+                if (callPipLocalView  != null) callPipLocalView.release();
+                if (callPipRemoteView != null) callPipRemoteView.release();
+                pipSplitInitialised = false;
+            }
         } catch (Exception ignored) { }
     }
 }

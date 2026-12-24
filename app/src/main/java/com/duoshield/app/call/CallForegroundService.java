@@ -63,6 +63,10 @@ public class CallForegroundService extends Service {
     // Keep outside NotificationStyler's [9000, 10499] incoming/missed call ID range.
     private static final int NOTIFICATION_ID = 10500;
 
+    private String  lastPartnerName = "DuoShield";
+    private String  lastCallId      = null;
+    private boolean lastIsVideo     = false;
+
     // ─────────────────────────────────────────────────────────────────────────
 
     @Override
@@ -90,6 +94,14 @@ public class CallForegroundService extends Service {
 
         if (ACTION_MUTE.equals(action)) {
             sendBroadcast(new Intent(BROADCAST_TOGGLE_MUTE).setPackage(getPackageName()));
+            // Refresh ongoing notification action label (Mute <-> Unmute) after toggle settles.
+            CallSession s = CallSession.current();
+            boolean nextMuted = s != null && !s.isMuted();
+            android.app.NotificationManager nm = (android.app.NotificationManager)
+                    getSystemService(NOTIFICATION_SERVICE);
+            if (nm != null && CallSession.isLive()) {
+                nm.notify(NOTIFICATION_ID, buildNotification(lastPartnerName, lastCallId, lastIsVideo, nextMuted));
+            }
             return START_NOT_STICKY;
         }
 
@@ -109,10 +121,15 @@ public class CallForegroundService extends Service {
         String  callId      = intent.getStringExtra(EXTRA_CALL_ID);
         boolean isVideo     = intent.getBooleanExtra(EXTRA_IS_VIDEO, false);
         if (partnerName == null || partnerName.isEmpty()) partnerName = "DuoShield";
+        lastPartnerName = partnerName;
+        lastCallId      = callId;
+        lastIsVideo     = isVideo;
 
         NotificationHelper.createChannel(this);
         NotificationStyler.cancelIncomingCall(this, callId);
-        Notification notification = buildNotification(partnerName, callId, isVideo);
+        CallSession activeSession = CallSession.current();
+        boolean isMuted = activeSession != null && activeSession.isMuted();
+        Notification notification = buildNotification(partnerName, callId, isVideo, isMuted);
 
         if (!startForegroundSafe(notification, isVideo)) {
             stopSelf();
@@ -159,6 +176,10 @@ public class CallForegroundService extends Service {
     // ── Notification builder ──────────────────────────────────────────────────
 
     private Notification buildNotification(String partnerName, String callId, boolean isVideo) {
+        return buildNotification(partnerName, callId, isVideo, false);
+    }
+
+    private Notification buildNotification(String partnerName, String callId, boolean isVideo, boolean isMuted) {
         int piFlags = Build.VERSION.SDK_INT >= Build.VERSION_CODES.M
                 ? PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE
                 : PendingIntent.FLAG_UPDATE_CURRENT;
@@ -182,21 +203,27 @@ public class CallForegroundService extends Service {
         PendingIntent mutePi = PendingIntent.getService(this, 2, muteIntent, piFlags);
 
         String contentText = isVideo ? "Video call in progress" : "Voice call in progress";
+        if (isMuted) contentText += " · Muted";
 
-        return new NotificationCompat.Builder(this, NotificationStyler.CH_CALLS_ONGOING)
+        NotificationCompat.Builder b = new NotificationCompat.Builder(this, NotificationStyler.CH_CALLS_ONGOING)
                 .setContentTitle(partnerName)
                 .setContentText(contentText)
-                .setSmallIcon(R.drawable.ic_call_phone)
+                .setSmallIcon(isVideo ? R.drawable.ic_call_video : R.drawable.ic_call_phone)
                 .setOngoing(true)
                 .setUsesChronometer(true)
                 .setContentIntent(openPi)
-                .addAction(R.drawable.ic_mic_off, "Mute", mutePi)
+                .addAction(isMuted ? R.drawable.ic_mic : R.drawable.ic_mic_off,
+                        isMuted ? "Unmute" : "Mute", mutePi)
                 .addAction(R.drawable.ic_call_end, "End", endPi)
                 .setPriority(NotificationCompat.PRIORITY_LOW)
                 .setSilent(true)
                 .setCategory(NotificationCompat.CATEGORY_CALL)
-                .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
-                .build();
+                .setVisibility(NotificationCompat.VISIBILITY_PUBLIC);
+        CallSession activeSession = CallSession.current();
+        if (activeSession != null && activeSession.callStartMs() > 0) {
+            b.setWhen(activeSession.callStartMs());
+        }
+        return b.build();
     }
 
     @Nullable

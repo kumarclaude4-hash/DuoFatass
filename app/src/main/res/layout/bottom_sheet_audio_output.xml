@@ -4,22 +4,35 @@
     android:layout_height="wrap_content"
     android:orientation="vertical"
     android:background="@drawable/bg_audio_sheet"
-    android:paddingBottom="28dp">
+    android:paddingBottom="24dp">
 
-    <!-- Drag handle — lavender tint to match brand palette -->
+    <!-- Drag handle -->
     <View
-        android:layout_width="40dp"
+        android:layout_width="36dp"
         android:layout_height="4dp"
         android:layout_gravity="center_horizontal"
         android:layout_marginTop="12dp"
-        android:layout_marginBottom="8dp"
-        android:background="#4A3A75" />
+        android:layout_marginBottom="10dp"
+        android:background="#5F6368" />
+
+    <TextView
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:paddingStart="24dp"
+        android:paddingEnd="24dp"
+        android:paddingBottom="8dp"
+        android:text="Audio output"
+        android:textColor="#E8EAED"
+        android:textSize="16sp"
+        android:textStyle="bold" />
 
     <!-- Device items added programmatically in CallActivity.showAudioOutputPicker() -->
     <LinearLayout
         android:id="@+id/audioOutputContainer"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
+        android:paddingStart="12dp"
+        android:paddingEnd="12dp"
         android:orientation="vertical" />
 
 </LinearLayout>

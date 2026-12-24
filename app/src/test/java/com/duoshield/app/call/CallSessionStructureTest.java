@@ -160,12 +160,12 @@ public class CallSessionStructureTest {
         }
     }
 
-    @Test public void chatScreen_usesTheSharedPipParams_andShowsOnlyRemoteVideoInPip() throws IOException {
+    @Test public void chatScreen_usesTheSharedPipParams_andShowsOneToOneTileInPip() throws IOException {
         String c = src("call/InCallChatActivity.java");
         assertTrue(c.contains("CallPip.params("));
         String apply = methodBody(c, "private void applyPipUi(boolean inPip)");
         assertTrue(apply.contains("chatColumn.setVisibility(View.GONE)"));
-        assertTrue(apply.contains("pipLocalContainer.setVisibility(View.GONE)"));
+        assertTrue(apply.contains("pipLocalContainer.setVisibility(View.VISIBLE)"));
         assertTrue("restored on expand", apply.contains("chatColumn.setVisibility(View.VISIBLE)"));
         // The video sinks must survive onPause while floating.
         assertTrue(methodBody(c, "protected void onPause()").contains("if (!isInPictureInPictureMode()) detachPipSink();"));

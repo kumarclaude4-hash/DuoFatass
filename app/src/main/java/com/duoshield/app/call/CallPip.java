@@ -26,9 +26,9 @@ import java.util.List;
  */
 final class CallPip {
 
-    /** Portrait window; within the system's allowed range (1:2.39 – 2.39:1). */
-    static final int ASPECT_W = 9;
-    static final int ASPECT_H = 16;
+    /** Landscape 16:9 window for the side-by-side 1:1 split tile (within 1:2.39 – 2.39:1). */
+    static final int ASPECT_W = 16;
+    static final int ASPECT_H = 9;
 
     private CallPip() { }
 

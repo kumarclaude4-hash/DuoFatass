@@ -1,11 +1,10 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- Decline / End-call button — danger red gradient, 135° to add depth.
-     Uses a richer gradient than a flat colour for premium feel. -->
-<shape xmlns:android="http://schemas.android.com/apk/res/android"
-    android:shape="oval">
-    <gradient
-        android:angle="135"
-        android:startColor="#D96A7C"
-        android:centerColor="#C04060"
-        android:endColor="#A03050" />
-</shape>
+<ripple xmlns:android="http://schemas.android.com/apk/res/android"
+    android:color="#40FFFFFF">
+    <item>
+        <shape android:shape="rectangle">
+            <solid android:color="@color/ds_call_end_red" />
+            <corners android:radius="36dp" />
+        </shape>
+    </item>
+</ripple>

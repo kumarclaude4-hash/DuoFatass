@@ -256,7 +256,7 @@ public class AudioRouteController {
                     if (k != null) return k;
                 }
             } catch (Exception ignored) { }
-            return Kind.EARPIECE;
+            return isWiredConnected() ? Kind.WIRED : Kind.EARPIECE;
         }
         if (am.isBluetoothScoOn()) return Kind.BLUETOOTH;
         if (am.isSpeakerphoneOn()) return Kind.SPEAKER;
@@ -334,8 +334,8 @@ public class AudioRouteController {
             switch (route.kind) {
                 case BLUETOOTH:
                     am.setSpeakerphoneOn(false);
-                    am.setBluetoothScoOn(true);
                     am.startBluetoothSco();
+                    am.setBluetoothScoOn(true);
                     pendingKind = Kind.BLUETOOTH;
                     pendingKindUntilMs = System.currentTimeMillis() + 1500L;
                     return true;
@@ -401,7 +401,7 @@ public class AudioRouteController {
         if (outputMuter != null) outputMuter.setOutputMuted(false);
         if (am != null) {
             try {
-                int restore = savedVoiceVolume > 0
+                int restore = savedVoiceVolume >= 0
                         ? savedVoiceVolume
                         : Math.max(1, am.getStreamMaxVolume(AudioManager.STREAM_VOICE_CALL) / 2);
                 am.setStreamVolume(AudioManager.STREAM_VOICE_CALL, restore, 0);

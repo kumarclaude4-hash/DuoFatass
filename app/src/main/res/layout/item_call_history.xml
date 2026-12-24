@@ -2,30 +2,33 @@
 <LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
     xmlns:app="http://schemas.android.com/apk/res-auto"
     android:layout_width="match_parent"
-    android:layout_height="72dp"
+    android:layout_height="74dp"
     android:orientation="horizontal"
     android:gravity="center_vertical"
     android:paddingStart="16dp"
-    android:paddingEnd="16dp"
+    android:paddingEnd="12dp"
     android:background="?attr/selectableItemBackground">
 
-    <!-- Call-type icon (incoming green / outgoing teal / missed red) -->
-    <ImageView
-        android:id="@+id/ivCallType"
-        android:layout_width="40dp"
-        android:layout_height="40dp"
-        android:padding="8dp"
+    <!-- Partner initial avatar -->
+    <TextView
+        android:id="@+id/tvCallHistoryAvatar"
+        android:layout_width="44dp"
+        android:layout_height="44dp"
+        android:gravity="center"
+        android:textColor="#FFFFFF"
+        android:textSize="18sp"
+        android:textStyle="bold"
         android:background="@drawable/bg_avatar_circle"
-        android:scaleType="fitCenter"
-        android:contentDescription="Call type"/>
+        android:text="?" />
 
-    <!-- Name + detail -->
+    <!-- Name + directional icon + detail -->
     <LinearLayout
         android:layout_width="0dp"
         android:layout_height="wrap_content"
         android:layout_weight="1"
         android:orientation="vertical"
-        android:layout_marginStart="14dp">
+        android:layout_marginStart="14dp"
+        android:layout_marginEnd="8dp">
 
         <TextView
             android:id="@+id/tvCallHistoryName"
@@ -45,12 +48,20 @@
             android:layout_marginTop="3dp">
 
             <ImageView
+                android:id="@+id/ivCallType"
+                android:layout_width="14dp"
+                android:layout_height="14dp"
+                android:layout_marginEnd="5dp"
+                android:scaleType="fitCenter"
+                android:contentDescription="Call direction"/>
+
+            <ImageView
                 android:id="@+id/ivCallVideoFlag"
                 android:layout_width="14dp"
                 android:layout_height="14dp"
                 android:src="@drawable/ic_call_video"
                 app:tint="@color/text_secondary"
-                android:layout_marginEnd="4dp"
+                android:layout_marginEnd="5dp"
                 android:visibility="gone"
                 android:contentDescription="Video"/>
 
@@ -59,7 +70,9 @@
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
                 android:textColor="@color/text_secondary"
-                android:textSize="13sp"/>
+                android:textSize="13sp"
+                android:maxLines="1"
+                android:ellipsize="end"/>
         </LinearLayout>
     </LinearLayout>
 
@@ -68,7 +81,21 @@
         android:id="@+id/tvCallHistoryTime"
         android:layout_width="wrap_content"
         android:layout_height="wrap_content"
+        android:layout_marginEnd="6dp"
         android:textColor="@color/text_secondary"
         android:textSize="12sp"/>
+
+    <!-- Quick call-back button (voice or video matching record) -->
+    <ImageView
+        android:id="@+id/btnCallBack"
+        android:layout_width="42dp"
+        android:layout_height="42dp"
+        android:padding="10dp"
+        android:src="@drawable/ic_call_phone"
+        android:background="?attr/selectableItemBackgroundBorderless"
+        app:tint="@color/ds_accent"
+        android:clickable="true"
+        android:focusable="true"
+        android:contentDescription="Call back"/>
 
 </LinearLayout>

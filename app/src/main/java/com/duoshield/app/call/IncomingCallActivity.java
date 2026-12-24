@@ -1,6 +1,9 @@
 package com.duoshield.app.call;
 
 import android.Manifest;
+import android.animation.AnimatorSet;
+import android.animation.ObjectAnimator;
+import android.animation.ValueAnimator;
 import android.app.KeyguardManager;
 import android.content.Intent;
 import android.content.pm.PackageManager;
@@ -15,6 +18,9 @@ import android.os.Looper;
 import android.os.VibrationEffect;
 import android.os.Vibrator;
 import android.util.Log;
+import android.view.KeyEvent;
+import android.view.View;
+import android.view.animation.AccelerateDecelerateInterpolator;
 import android.widget.ImageView;
 import android.widget.TextView;
 import android.widget.Toast;
@@ -23,6 +29,9 @@ import androidx.annotation.NonNull;
 import androidx.appcompat.app.AppCompatActivity;
 import androidx.core.app.ActivityCompat;
 import androidx.core.content.ContextCompat;
+import androidx.core.graphics.Insets;
+import androidx.core.view.ViewCompat;
+import androidx.core.view.WindowInsetsCompat;
 
 import com.duoshield.app.R;
 import com.duoshield.app.db.AppDatabase;
@@ -33,6 +42,7 @@ import com.google.firebase.firestore.ListenerRegistration;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Locale;
 import java.util.UUID;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -61,6 +71,8 @@ public class IncomingCallActivity extends AppCompatActivity {
 
     private Ringtone ringtone;
     private Vibrator vibrator;
+    private boolean ringerSilenced = false;
+    private AnimatorSet pulseAnimator;
     private final Handler timeoutHandler = new Handler(Looper.getMainLooper());
     private final ExecutorService historyExecutor = Executors.newSingleThreadExecutor();
     private ListenerRegistration callStateListener;
@@ -69,19 +81,6 @@ public class IncomingCallActivity extends AppCompatActivity {
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
-
-        // Show over the lock screen
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
-            setShowWhenLocked(true);
-            setTurnScreenOn(true);
-        } else {
-            getWindow().addFlags(
-                    android.view.WindowManager.LayoutParams.FLAG_SHOW_WHEN_LOCKED |
-                    android.view.WindowManager.LayoutParams.FLAG_TURN_SCREEN_ON |
-                    android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
-        }
-
-        setContentView(R.layout.activity_incoming_call);
 
         callId     = getIntent().getStringExtra(EXTRA_CALL_ID);
         callerId   = getIntent().getStringExtra(EXTRA_CALLER_ID);
@@ -98,19 +97,33 @@ public class IncomingCallActivity extends AppCompatActivity {
         // cannot stay stuck over the active call or double-ring in parallel.
         NotificationStyler.cancelIncomingCall(this, callId);
 
-        // FIX #5: Notification "Decline" action sends auto_decline=true.
-        // Handle it before building the UI — read callId above first so declineCall() can use it.
+        // Handle notification "Decline" BEFORE waking the screen or inflating the UI
+        // so tapping Decline from the shade never flashes a full-screen activity.
         if (getIntent().getBooleanExtra("auto_decline", false)) {
             declineCall();
             return;
         }
+
+        // Show over the lock screen
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
+            setShowWhenLocked(true);
+            setTurnScreenOn(true);
+        } else {
+            getWindow().addFlags(
+                    android.view.WindowManager.LayoutParams.FLAG_SHOW_WHEN_LOCKED |
+                    android.view.WindowManager.LayoutParams.FLAG_TURN_SCREEN_ON |
+                    android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+        }
+
+        setContentView(R.layout.activity_incoming_call);
+        applySystemBarInsets();
 
         TextView tvName    = findViewById(R.id.tvIncomingCallerName);
         TextView tvType    = findViewById(R.id.tvIncomingCallType);
         TextView tvInitial = findViewById(R.id.tvIncomingAvatarInitial);
 
         tvName.setText(callerName);
-        tvInitial.setText(callerName.substring(0, 1).toUpperCase());
+        tvInitial.setText(callerName.substring(0, 1).toUpperCase(Locale.US));
         tvType.setText(isVideo ? "Incoming video call" : "Incoming voice call");
 
         ImageView btnAccept  = findViewById(R.id.btnAcceptCall);
@@ -128,9 +141,82 @@ public class IncomingCallActivity extends AppCompatActivity {
             return;
         }
 
+        startPulseAnimation();
         startRinging();
         startTimeout();
         watchCallerCancel();
+    }
+
+    private void applySystemBarInsets() {
+        View root = findViewById(R.id.incomingCallRoot);
+        View actionsBar = findViewById(R.id.incomingActionsBar);
+        if (root == null) return;
+        final int baseRootTop = root.getPaddingTop();
+        final int baseActionsBottom = actionsBar != null ? actionsBar.getPaddingBottom() : 0;
+        ViewCompat.setOnApplyWindowInsetsListener(root, (v, insets) -> {
+            Insets bars = insets.getInsets(WindowInsetsCompat.Type.systemBars());
+            v.setPadding(v.getPaddingLeft(), baseRootTop + bars.top,
+                    v.getPaddingRight(), v.getPaddingBottom());
+            if (actionsBar != null) {
+                actionsBar.setPadding(actionsBar.getPaddingLeft(), actionsBar.getPaddingTop(),
+                        actionsBar.getPaddingRight(), baseActionsBottom + bars.bottom);
+            }
+            return insets;
+        });
+    }
+
+    private void startPulseAnimation() {
+        View outer = findViewById(R.id.incomingPulseOuter);
+        View inner = findViewById(R.id.incomingPulseInner);
+        if (outer == null || inner == null) return;
+        stopPulseAnimation();
+
+        ObjectAnimator innerScaleX = ObjectAnimator.ofFloat(inner, View.SCALE_X, 0.88f, 1.16f);
+        ObjectAnimator innerScaleY = ObjectAnimator.ofFloat(inner, View.SCALE_Y, 0.88f, 1.16f);
+        ObjectAnimator innerAlpha  = ObjectAnimator.ofFloat(inner, View.ALPHA, 0.55f, 0.0f);
+        for (ObjectAnimator a : new ObjectAnimator[]{innerScaleX, innerScaleY, innerAlpha}) {
+            a.setDuration(1500);
+            a.setRepeatCount(ValueAnimator.INFINITE);
+            a.setRepeatMode(ValueAnimator.RESTART);
+        }
+
+        ObjectAnimator outerScaleX = ObjectAnimator.ofFloat(outer, View.SCALE_X, 0.92f, 1.24f);
+        ObjectAnimator outerScaleY = ObjectAnimator.ofFloat(outer, View.SCALE_Y, 0.92f, 1.24f);
+        ObjectAnimator outerAlpha  = ObjectAnimator.ofFloat(outer, View.ALPHA, 0.35f, 0.0f);
+        for (ObjectAnimator a : new ObjectAnimator[]{outerScaleX, outerScaleY, outerAlpha}) {
+            a.setDuration(1500);
+            a.setStartDelay(350);
+            a.setRepeatCount(ValueAnimator.INFINITE);
+            a.setRepeatMode(ValueAnimator.RESTART);
+        }
+
+        pulseAnimator = new AnimatorSet();
+        pulseAnimator.setInterpolator(new AccelerateDecelerateInterpolator());
+        pulseAnimator.playTogether(
+                innerScaleX, innerScaleY, innerAlpha,
+                outerScaleX, outerScaleY, outerAlpha);
+        pulseAnimator.start();
+    }
+
+    private void stopPulseAnimation() {
+        if (pulseAnimator != null) {
+            pulseAnimator.cancel();
+            pulseAnimator = null;
+        }
+    }
+
+    @Override
+    public boolean dispatchKeyEvent(KeyEvent event) {
+        int keyCode = event.getKeyCode();
+        if ((keyCode == KeyEvent.KEYCODE_VOLUME_DOWN || keyCode == KeyEvent.KEYCODE_VOLUME_UP)
+                && event.getAction() == KeyEvent.ACTION_DOWN
+                && !ringerSilenced) {
+            // Hardware volume button silences the ringtone/vibration without declining the call.
+            ringerSilenced = true;
+            stopRinging();
+            return true;
+        }
+        return super.dispatchKeyEvent(event);
     }
 
     @Override
@@ -147,13 +233,22 @@ public class IncomingCallActivity extends AppCompatActivity {
     }
 
     private void startRinging() {
+        ringerSilenced = false;
         try {
             Uri ringtoneUri = RingtoneManager.getDefaultUri(RingtoneManager.TYPE_RINGTONE);
             ringtone = RingtoneManager.getRingtone(this, ringtoneUri);
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-                ringtone.setLooping(true);
+            if (ringtone != null) {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
+                    ringtone.setAudioAttributes(new AudioAttributes.Builder()
+                            .setUsage(AudioAttributes.USAGE_NOTIFICATION_RINGTONE)
+                            .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
+                            .build());
+                }
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                    ringtone.setLooping(true);
+                }
+                ringtone.play();
             }
-            ringtone.play();
         } catch (Exception e) {
             Log.w(TAG, "Ringtone failed: " + com.duoshield.app.util.LogRedact.error(e));
         }
@@ -241,6 +336,7 @@ public class IncomingCallActivity extends AppCompatActivity {
     /** Actually launches CallActivity — called only once permissions are confirmed. */
     private void doAcceptCall() {
         handled = true;
+        stopPulseAnimation();
         stopRinging();
         stopWatchingCallerCancel();
         NotificationStyler.cancelIncomingCall(this, callId);
@@ -269,6 +365,7 @@ public class IncomingCallActivity extends AppCompatActivity {
     private void declineCall() {
         if (handled) return;
         handled = true;
+        stopPulseAnimation();
         stopRinging();
         stopWatchingCallerCancel();
         NotificationStyler.cancelIncomingCall(this, callId);
@@ -284,6 +381,7 @@ public class IncomingCallActivity extends AppCompatActivity {
 
     private void onTimeout() {
         handled = true;
+        stopPulseAnimation();
         stopRinging();
         stopWatchingCallerCancel();
         NotificationStyler.cancelIncomingCall(this, callId);
@@ -330,6 +428,7 @@ public class IncomingCallActivity extends AppCompatActivity {
                             || "declined".equals(status)
                             || "busy".equals(status)) {
                         handled = true;
+                        stopPulseAnimation();
                         stopRinging();
                         stopWatchingCallerCancel();
                         NotificationStyler.cancelIncomingCall(this, callId);
@@ -349,6 +448,7 @@ public class IncomingCallActivity extends AppCompatActivity {
     @Override
     protected void onDestroy() {
         super.onDestroy();
+        stopPulseAnimation();
         stopRinging();
         stopWatchingCallerCancel();
         NotificationStyler.cancelIncomingCall(this, callId);
