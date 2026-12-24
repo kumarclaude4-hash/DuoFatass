@@ -14,7 +14,9 @@ import androidx.work.WorkManager;
 import androidx.work.Worker;
 import androidx.work.WorkerParameters;
 
+import com.duoshield.app.crypto.GroupCipherHelper;
 import com.duoshield.app.crypto.SealedMediaEnvelope;
+import com.duoshield.app.models.Group;
 import com.duoshield.app.crypto.signal.SignalCipherHelper;
 import com.duoshield.app.db.AppDatabase;
 import com.duoshield.app.db.B2CleanupWorker;
@@ -170,6 +172,13 @@ public final class MediaUploadWorker extends Worker {
                         });
                 emitProgress(job.id, job.conversationId, 100);
 
+                if (job.isGroup) {
+                    commitGroupUpload(appCtx, database, firestore, job, storagePath);
+                    database.pendingMediaUploadDao().delete(job.id);
+                    deleteQuietly(job.localEncPath);
+                    continue;
+                }
+
                 // Signal-seal the AES-256 mediaKey and optional caption before any Firestore write.
                 String envelope = SealedMediaEnvelope.encode(job.mediaKey, job.caption, null);
                 SignalCipherHelper.EncryptResult sealed =
@@ -217,6 +226,54 @@ public final class MediaUploadWorker extends Worker {
         }
 
         return retry ? Result.retry() : Result.success();
+    }
+
+    private void commitGroupUpload(Context appCtx, AppDatabase database,
+                                   FirebaseFirestore firestore,
+                                   PendingMediaUpload job, String storagePath) throws Exception {
+        Group g = database.groupDao().getGroupById(job.conversationId);
+        if (g == null || g.groupKey == null || g.groupKey.isEmpty()) {
+            throw new IllegalStateException("Group key unavailable for background upload");
+        }
+        if (!FirebaseCostGuard.getInstance(appCtx).reserveWrite(1)) {
+            throw new IllegalStateException("Daily write budget reached; retrying later");
+        }
+        byte[] aad = GroupCipherHelper.buildAad(job.conversationId, job.senderUid, job.id);
+        String envelope = SealedMediaEnvelope.encode(job.mediaKey, job.caption, null);
+        String sealedText = GroupCipherHelper.encrypt(envelope, g.groupKey, aad);
+
+        Map<String, Object> doc = new HashMap<>();
+        doc.put("id", job.id);
+        doc.put("sender", job.senderUid);
+        doc.put("text", sealedText);
+        doc.put("aadV1", true);
+        doc.put("isEncrypted", true);
+        doc.put("type", job.mediaType);
+        doc.put("mediaType", job.mediaType);
+        doc.put("path", storagePath);
+        doc.put("status", "sent");
+        doc.put("timestamp", FieldValue.serverTimestamp());
+        if (job.sealedThumb != null && !job.sealedThumb.isEmpty()) {
+            doc.put("thumb", job.sealedThumb);
+        }
+
+        Tasks.await(
+                firestore.collection("groups").document(job.conversationId)
+                        .collection("messages").document(job.id).set(doc),
+                30, TimeUnit.SECONDS);
+        database.messageDao().updateStatus(job.id, "sent");
+        String preview = (job.caption != null && !job.caption.isEmpty())
+                ? job.caption
+                : ("video".equals(job.mediaType) ? "Video \uD83C\uDFAC" : "Photo \uD83D\uDDBC");
+        database.groupDao().updateLastMessage(job.conversationId, preview, job.createdAt);
+        try {
+            Tasks.await(
+                    firestore.collection("groups").document(job.conversationId)
+                            .update("lastActivity", FieldValue.serverTimestamp()),
+                    10, TimeUnit.SECONDS);
+        } catch (Exception ignored) {
+            // Non-critical metadata nudge; message itself already committed.
+        }
     }
 
     private void commitToFirestoreBestEffort(Context appCtx, AppDatabase database,

@@ -466,11 +466,12 @@ public class SecurityFindingWiringTest {
     @Test
     public void backgroundMediaUploadUsesCiphertextStagingRoomV31AndOutboxHandoff() throws IOException {
         String db = readProjectFile("app/src/main/java/com/duoshield/app/db/AppDatabase.java");
-        assertTrue("AppDatabase must register PendingMediaUpload at version 32 with MIGRATION_30_31 and MIGRATION_31_32",
+        assertTrue("AppDatabase must register PendingMediaUpload at version 33 with MIGRATION_30_31..32_33",
                 db.contains("PendingMediaUpload.class")
-                        && db.contains("version = 32")
+                        && db.contains("version = 33")
                         && db.contains("MIGRATION_30_31")
                         && db.contains("MIGRATION_31_32")
+                        && db.contains("MIGRATION_32_33")
                         && db.contains("index_pending_media_uploads_nextAttemptAt"));
 
         String worker = readProjectFile("app/src/main/java/com/duoshield/app/util/MediaUploadWorker.java");
@@ -509,5 +510,15 @@ public class SecurityFindingWiringTest {
         assertTrue("DuoShieldApp startup must resume pending media uploads and outbox messages",
                 app.contains("MediaUploadWorker.enqueueIfPending(getApplicationContext())")
                         && app.contains("MessageOutboxWorker.enqueue(getApplicationContext())"));
+
+        assertTrue("MediaUploadWorker must seal group media uploads via GroupCipherHelper",
+                worker.contains("if (job.isGroup)")
+                        && worker.contains("GroupCipherHelper.encrypt(envelope, g.groupKey, aad)"));
+
+        String groupChat = readProjectFile("app/src/main/java/com/duoshield/app/GroupChatActivity.java");
+        assertTrue("GroupChatActivity must stage ciphertext and enqueue MediaUploadWorker",
+                groupChat.contains("pending.isGroup = true;")
+                        && groupChat.contains("MediaUploadWorker.enqueueNow(appCtx)")
+                        && groupChat.contains("observeGroupMediaUploads();"));
     }
 }

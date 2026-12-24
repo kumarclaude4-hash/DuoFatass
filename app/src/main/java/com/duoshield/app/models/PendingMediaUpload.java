@@ -38,6 +38,7 @@ public class PendingMediaUpload {
     public String lastError;
     public String waveformJson;
     public int durationMs;
+    public boolean isGroup;
 
     public PendingMediaUpload(@NonNull String id, String conversationId, String partnerUid,
                               String senderUid, String mediaType, String mimeType,
