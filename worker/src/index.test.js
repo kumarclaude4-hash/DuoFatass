@@ -9,7 +9,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { timingSafeEqual as nodeTimingSafeEqual } from 'node:crypto';
-import worker from './index.js';
+import worker, { unescapeXmlEntities } from './index.js';
 
 // `crypto.subtle.timingSafeEqual` is a Cloudflare Workers-runtime extension to
 // the Web Crypto API — it exists in the real Workers runtime that src/index.js
@@ -1484,4 +1484,17 @@ test('free-tier guard: fail closed when B2 inventory cannot be fully scanned wit
   assert.ok(await bucket.head(key), 'R2 source must remain intact when B2 inventory is incomplete');
   assert.equal(env.RATE_KV.store.get('global:storage:r2'), undefined,
     'partial inventory must not overwrite authoritative storage counters');
+});
+
+test('unescapeXmlEntities decodes XML entities in a single pass without double-unescaping', () => {
+  assert.equal(unescapeXmlEntities(''), '');
+  assert.equal(
+    unescapeXmlEntities('a&amp;b&lt;c&gt;d&quot;e&apos;f'),
+    'a&b<c>d"e\'f',
+  );
+  assert.equal(
+    unescapeXmlEntities('&amp;lt;&amp;gt;&amp;quot;&amp;apos;&amp;amp;'),
+    '&lt;&gt;&quot;&apos;&amp;',
+    'escaped ampersands followed by entity names must never be double-unescaped',
+  );
 });
