@@ -80,11 +80,20 @@ public final class InviteHelper {
         }
     }
 
+    private static final int MAX_HTTP_RESPONSE_BYTES = 1024 * 1024; // 1 MiB
+
     private static String readFully(InputStream input) throws java.io.IOException {
         ByteArrayOutputStream output = new ByteArrayOutputStream();
         byte[] buffer = new byte[4096];
         int count;
-        while ((count = input.read(buffer)) != -1) output.write(buffer, 0, count);
+        int total = 0;
+        while ((count = input.read(buffer)) != -1) {
+            total += count;
+            if (total > MAX_HTTP_RESPONSE_BYTES) {
+                throw new java.io.IOException("Server response exceeded maximum size");
+            }
+            output.write(buffer, 0, count);
+        }
         return output.toString("UTF-8");
     }
 

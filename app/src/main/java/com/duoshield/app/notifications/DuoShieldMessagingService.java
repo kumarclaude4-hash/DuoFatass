@@ -25,7 +25,7 @@ public class DuoShieldMessagingService extends FirebaseMessagingService {
      * pushes arrive within the same process lifetime.  Bounded at 100 entries.
      */
     private static final Set<String> shownMessageIds =
-            Collections.newSetFromMap(new ConcurrentHashMap<>());
+            Collections.synchronizedSet(new java.util.LinkedHashSet<>());
 
     @Override
     public void onNewToken(@NonNull String token) {
@@ -90,8 +90,15 @@ public class DuoShieldMessagingService extends FirebaseMessagingService {
 
         // ── 2. Dedup: skip duplicate pushes for the same message ID ──────────
         if (messageId != null && !messageId.isEmpty()) {
-            if (shownMessageIds.size() > 100) shownMessageIds.clear();
-            if (!shownMessageIds.add(messageId)) {
+            boolean added;
+            synchronized (shownMessageIds) {
+                added = shownMessageIds.add(messageId);
+                while (shownMessageIds.size() > 100) {
+                    java.util.Iterator<String> it = shownMessageIds.iterator();
+                    if (it.hasNext()) { it.next(); it.remove(); } else break;
+                }
+            }
+            if (!added) {
                 Log.d(TAG, "Duplicate FCM push for " + messageId + " — notification suppressed");
                 return;
             }

@@ -474,9 +474,13 @@ public final class PinKeyGate {
     private static byte[] readOrCreateSalt(SharedPreferences sp) {
         String existing = sp.getString(KEY_SALT, null);
         if (existing != null) {
-            byte[] s = Base64.decode(existing, Base64.NO_WRAP);
-            if (s.length == SALT_BYTES) return s;
-            Log.w(TAG, "Stored PBKDF2 salt has wrong length — regenerating.");
+            try {
+                byte[] s = Base64.decode(existing, Base64.NO_WRAP);
+                if (s.length == SALT_BYTES) return s;
+                Log.w(TAG, "Stored PBKDF2 salt has wrong length — regenerating.");
+            } catch (IllegalArgumentException e) {
+                Log.w(TAG, "Stored PBKDF2 salt is malformed — regenerating.");
+            }
         }
         byte[] salt = new byte[SALT_BYTES];
         new SecureRandom().nextBytes(salt);

@@ -23,11 +23,12 @@ import java.io.FileOutputStream;
 public class SecureShareHelper {
 
     public static void shareImage(Context ctx, byte[] decryptedBytes) {
-        new Thread(() -> {
+        final Context appCtx = ctx.getApplicationContext();
+        SharedExecutors.executeIo(appCtx, () -> {
             // S08-M2: write into the FileProvider-scoped shared/media/ subdir
             // rather than the cache root, so the grant below is not scoped to
             // the whole cache directory.
-            File out = new File(SharedCacheDir.media(ctx),
+            File out = new File(SharedCacheDir.media(appCtx),
                     "share_" + System.currentTimeMillis() + ".jpg");
             try (FileOutputStream fos = new FileOutputStream(out)) {
                 fos.write(decryptedBytes);
@@ -36,19 +37,19 @@ public class SecureShareHelper {
                 return;
             }
             try {
-                Uri uri = FileProvider.getUriForFile(ctx,
-                    ctx.getPackageName() + ".provider", out);
+                Uri uri = FileProvider.getUriForFile(appCtx,
+                    appCtx.getPackageName() + ".provider", out);
                 Intent intent = new Intent(Intent.ACTION_SEND);
                 intent.setType("image/jpeg");
                 intent.putExtra(Intent.EXTRA_STREAM, uri);
                 intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION
                     | Intent.FLAG_ACTIVITY_NEW_TASK);
-                ctx.startActivity(Intent.createChooser(intent, "Share Image")
+                appCtx.startActivity(Intent.createChooser(intent, "Share Image")
                     .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
             } catch (Exception e) {
                 android.util.Log.e("SecureShareHelper", "Failed to launch share chooser (" + com.duoshield.app.util.LogRedact.error(e) + ")");
             }
-        }).start();
+        });
     }
 
     /**
@@ -65,8 +66,9 @@ public class SecureShareHelper {
             android.util.Log.w("SecureShareHelper", "shareVideo: source file missing/empty");
             return;
         }
-        new Thread(() -> {
-            File out = new File(SharedCacheDir.media(ctx),
+        final Context appCtx = ctx.getApplicationContext();
+        SharedExecutors.executeIo(appCtx, () -> {
+            File out = new File(SharedCacheDir.media(appCtx),
                     "share_" + System.currentTimeMillis() + ".mp4");
             try (java.io.FileInputStream in = new java.io.FileInputStream(plainFile);
                  FileOutputStream fos = new FileOutputStream(out)) {
@@ -78,19 +80,19 @@ public class SecureShareHelper {
                 return;
             }
             try {
-                Uri uri = FileProvider.getUriForFile(ctx,
-                    ctx.getPackageName() + ".provider", out);
+                Uri uri = FileProvider.getUriForFile(appCtx,
+                    appCtx.getPackageName() + ".provider", out);
                 Intent intent = new Intent(Intent.ACTION_SEND);
                 intent.setType("video/mp4");
                 intent.putExtra(Intent.EXTRA_STREAM, uri);
                 intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION
                     | Intent.FLAG_ACTIVITY_NEW_TASK);
-                ctx.startActivity(Intent.createChooser(intent, "Share Video")
+                appCtx.startActivity(Intent.createChooser(intent, "Share Video")
                     .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
             } catch (Exception e) {
                 android.util.Log.e("SecureShareHelper", "Failed to launch video share chooser (" + com.duoshield.app.util.LogRedact.error(e) + ")");
             }
-        }).start();
+        });
     }
 
     /**

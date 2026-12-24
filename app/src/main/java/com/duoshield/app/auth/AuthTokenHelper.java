@@ -331,9 +331,12 @@ public final class AuthTokenHelper {
                     }
                 });
 
+        long deadline = System.currentTimeMillis() + 30_000L;
         synchronized (lock) {
-            if (uidHolder[0] == null && errHolder[0] == null) {
-                lock.wait(30_000);
+            while (uidHolder[0] == null && errHolder[0] == null) {
+                long remaining = deadline - System.currentTimeMillis();
+                if (remaining <= 0) break;
+                lock.wait(remaining);
             }
         }
         if (errHolder[0] != null) throw errHolder[0];
@@ -345,11 +348,18 @@ public final class AuthTokenHelper {
      * Reads all bytes from {@code is} into a String.
      * Uses a manual buffer loop for full API-level compatibility (API 26+).
      */
+    private static final int MAX_HTTP_RESPONSE_BYTES = 1024 * 1024; // 1 MiB
+
     private static String readFully(InputStream is) throws java.io.IOException {
         ByteArrayOutputStream out = new ByteArrayOutputStream();
         byte[] buf = new byte[4096];
         int n;
+        int total = 0;
         while ((n = is.read(buf)) != -1) {
+            total += n;
+            if (total > MAX_HTTP_RESPONSE_BYTES) {
+                throw new java.io.IOException("Server response exceeded maximum size");
+            }
             out.write(buf, 0, n);
         }
         return out.toString("UTF-8");

@@ -36,6 +36,7 @@ public class MessageReplyReceiver extends BroadcastReceiver {
 
     @Override
     public void onReceive(Context context, Intent intent) {
+        if (com.duoshield.app.security.DuressManager.isResetPending(context)) return;
         Bundle remoteInput = RemoteInput.getResultsFromIntent(intent);
         if (remoteInput == null) return;
 

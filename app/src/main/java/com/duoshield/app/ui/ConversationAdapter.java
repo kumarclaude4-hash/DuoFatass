@@ -56,6 +56,8 @@ public class ConversationAdapter
                     && a.unreadCount == b.unreadCount
                     && a.isOnline == b.isOnline
                     && a.isTyping == b.isTyping
+                    && a.isMuted == b.isMuted
+                    && a.isGroup == b.isGroup
                     && a.lastSeen == b.lastSeen
                     && safeEquals(a.avatarUrl, b.avatarUrl)
                     && safeEquals(a.partnerName, b.partnerName);
@@ -131,8 +133,10 @@ public class ConversationAdapter
             h.initial.setVisibility(View.VISIBLE);
             String initial = name.isEmpty() ? "?" : String.valueOf(name.charAt(0)).toUpperCase();
             h.initial.setText(initial);
-            int color = AVATAR_COLORS[Math.abs(name.hashCode()) % AVATAR_COLORS.length];
-            h.initial.getBackground().setTint(color);
+            int color = AVATAR_COLORS[Math.floorMod(name.hashCode(), AVATAR_COLORS.length)];
+            if (h.initial.getBackground() != null) {
+                h.initial.getBackground().mutate().setTint(color);
+            }
         }
 
         // Tapping the avatar opens the full-screen photo viewer

@@ -12,7 +12,7 @@ import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.Toast;
 
-import androidx.appcompat.app.AppCompatActivity;
+// Inherits AppLock and inactivity sign-out invariants from BaseActivity.
 
 import com.bumptech.glide.Glide;
 
@@ -25,7 +25,7 @@ import java.util.ArrayList;
  * Keeping the caption on this screen is important: it makes the caption part of
  * the media message rather than a separate text message.</p>
  */
-public class MediaSendPreviewActivity extends AppCompatActivity {
+public class MediaSendPreviewActivity extends BaseActivity {
 
     public static final String EXTRA_URI     = "uri";
     public static final String EXTRA_URIS    = "uris";

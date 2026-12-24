@@ -388,7 +388,7 @@ public final class SignalKeyManager {
 
         editor.putString(KEY_SIGNED_PREKEY,
                 Base64.encodeToString(newSpk.serialize(), Base64.NO_WRAP));
-        editor.apply();
+        editor.commit();
 
         Log.d(TAG, "Signed pre-key rotated — old key saved as prev, new key id=" + newId);
 
@@ -521,7 +521,7 @@ public final class SignalKeyManager {
                 .putString(KEY_KYBER_PREKEY_PREFIX + newId,
                         Base64.encodeToString(newKpk.serialize(), Base64.NO_WRAP))
                 .putString(KEY_KYBER_PREKEY_CURRENT_ID, String.valueOf(newId))
-                .apply();
+                .commit();
 
         // Remove old key from SecurePrefs to avoid unbounded growth.
         if (currentId >= 0 && currentId != newId) {
@@ -816,7 +816,7 @@ public final class SignalKeyManager {
         editor.putString(KEY_KYBER_PREKEY_CURRENT_ID,
                 String.valueOf(KYBER_PREKEY_ID_START));
 
-        editor.apply(); // async write — EncryptedSharedPrefs encrypts before disk flush
+        editor.commit(); // durable write before publishing public bundle to server
 
         Log.d(TAG, "Keys generated and stored locally. registrationId=" + registrationId
                 + "  oneTimePreKeys=" + oneTimePreKeys.size() + "  kyberPreKeyId=" + KYBER_PREKEY_ID_START);

@@ -85,19 +85,23 @@ public class GroupCipherHelper {
      */
     public static String encrypt(String plaintext, String groupKeyB64, byte[] aad) throws Exception {
         byte[] key = Base64.decode(groupKeyB64, Base64.NO_WRAP);
-        byte[] iv  = new byte[IV_LEN];
-        new SecureRandom().nextBytes(iv);
+        try {
+            byte[] iv  = new byte[IV_LEN];
+            new SecureRandom().nextBytes(iv);
 
-        Cipher cipher = Cipher.getInstance(TRANSFORMATION);
-        cipher.init(Cipher.ENCRYPT_MODE, new SecretKeySpec(key, "AES"),
-                new GCMParameterSpec(TAG_BITS, iv));
-        if (aad != null && aad.length > 0) cipher.updateAAD(aad);
-        byte[] ct = cipher.doFinal(plaintext.getBytes("UTF-8"));
+            Cipher cipher = Cipher.getInstance(TRANSFORMATION);
+            cipher.init(Cipher.ENCRYPT_MODE, new SecretKeySpec(key, "AES"),
+                    new GCMParameterSpec(TAG_BITS, iv));
+            if (aad != null && aad.length > 0) cipher.updateAAD(aad);
+            byte[] ct = cipher.doFinal(plaintext.getBytes("UTF-8"));
 
-        byte[] blob = new byte[IV_LEN + ct.length];
-        System.arraycopy(iv, 0, blob, 0,      IV_LEN);
-        System.arraycopy(ct, 0, blob, IV_LEN, ct.length);
-        return Base64.encodeToString(blob, Base64.NO_WRAP);
+            byte[] blob = new byte[IV_LEN + ct.length];
+            System.arraycopy(iv, 0, blob, 0,      IV_LEN);
+            System.arraycopy(ct, 0, blob, IV_LEN, ct.length);
+            return Base64.encodeToString(blob, Base64.NO_WRAP);
+        } finally {
+            java.util.Arrays.fill(key, (byte) 0);
+        }
     }
 
     /**
@@ -121,7 +125,9 @@ public class GroupCipherHelper {
      */
     public static String decrypt(String ciphertextB64, String groupKeyB64, byte[] aad) throws Exception {
         byte[] blob = Base64.decode(ciphertextB64, Base64.NO_WRAP);
-        if (blob.length <= IV_LEN) throw new IllegalArgumentException("Ciphertext too short");
+        if (blob.length < IV_LEN + (TAG_BITS / 8)) {
+            throw new IllegalArgumentException("Ciphertext too short");
+        }
 
         byte[] iv = new byte[IV_LEN];
         byte[] ct = new byte[blob.length - IV_LEN];
@@ -129,10 +135,14 @@ public class GroupCipherHelper {
         System.arraycopy(blob, IV_LEN, ct, 0, ct.length);
 
         byte[] key = Base64.decode(groupKeyB64, Base64.NO_WRAP);
-        Cipher cipher = Cipher.getInstance(TRANSFORMATION);
-        cipher.init(Cipher.DECRYPT_MODE, new SecretKeySpec(key, "AES"),
-                new GCMParameterSpec(TAG_BITS, iv));
-        if (aad != null && aad.length > 0) cipher.updateAAD(aad);
-        return new String(cipher.doFinal(ct), "UTF-8");
+        try {
+            Cipher cipher = Cipher.getInstance(TRANSFORMATION);
+            cipher.init(Cipher.DECRYPT_MODE, new SecretKeySpec(key, "AES"),
+                    new GCMParameterSpec(TAG_BITS, iv));
+            if (aad != null && aad.length > 0) cipher.updateAAD(aad);
+            return new String(cipher.doFinal(ct), "UTF-8");
+        } finally {
+            java.util.Arrays.fill(key, (byte) 0);
+        }
     }
 }
