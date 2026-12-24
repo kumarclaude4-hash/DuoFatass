@@ -1,0 +1,1757 @@
+diff --git a/.github/CODEOWNERS b/.github/CODEOWNERS
+index 0b154bb..a588aaf 100644
+--- a/.github/CODEOWNERS
++++ b/.github/CODEOWNERS
+@@ -11,7 +11,6 @@ app/src/main/java/com/duoshield/app/backup/   @kumarclaude4-hash
+ 
+ # Firestore security rules
+ firestore.rules                     @kumarclaude4-hash
+-appfirestore.rules                  @kumarclaude4-hash
+ firestore-tests/                    @kumarclaude4-hash
+ 
+ # CI / release pipelines
+diff --git a/.github/workflows/ci.yml b/.github/workflows/ci.yml
+index 1d15a4e..e6c07e1 100644
+--- a/.github/workflows/ci.yml
++++ b/.github/workflows/ci.yml
+@@ -7,6 +7,9 @@ on:
+     branches: [main]
+   workflow_dispatch:
+ 
++permissions:
++  contents: read
++
+ concurrency:
+   group: ci-${{ github.ref }}
+   cancel-in-progress: true
+diff --git a/.github/workflows/release.yml b/.github/workflows/release.yml
+index 553aa42..98a8571 100644
+--- a/.github/workflows/release.yml
++++ b/.github/workflows/release.yml
+@@ -292,7 +292,7 @@ jobs:
+             echo '```'
+             echo "SHA-256: ${CERT_SHA}"
+             echo '```'
+-            echo "Verify a download with `apksigner verify --print-certs <file>.apk` and confirm this digest matches."
++            echo 'Verify a download with `apksigner verify --print-certs <file>.apk` and confirm this digest matches.'
+           } >> release-verify.md
+ 
+           echo "apk_dir=${APK_DIR}" >> $GITHUB_OUTPUT
+@@ -400,6 +400,12 @@ jobs:
+       # certificate digest produced above can be interpolated verbatim, without
+       # passing untrusted-looking multi-line content through YAML quoting.
+       - name: Compose release body
++        env:
++          REL_REPO: ${{ github.repository }}
++          REL_SHA: ${{ github.sha }}
++          REL_REF_NAME: ${{ github.ref_name }}
++          REL_RUN_ID: ${{ github.run_id }}
++          REL_SERVER_URL: ${{ github.server_url }}
+         run: |
+           set -u
+           cat > release-verify-body.md <<'EOF'
+@@ -440,7 +446,8 @@ jobs:
+           {
+             echo ""
+             echo "---"
+-            echo "Built from commit \`${{ github.sha }}\` on \`${{ github.ref_name }}\` by workflow run [\`${{ github.run_id }}\`](${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }})."
++            printf 'Built from commit `%s` on `%s` by workflow run [`%s`](%s/%s/actions/runs/%s).\n' \
++              "$REL_SHA" "$REL_REF_NAME" "$REL_RUN_ID" "$REL_SERVER_URL" "$REL_REPO" "$REL_RUN_ID"
+           } >> release-verify-body.md
+ 
+           echo "----- release body -----"
+diff --git a/CONTRIBUTING.md b/CONTRIBUTING.md
+index 646d116..babfe3a 100644
+--- a/CONTRIBUTING.md
++++ b/CONTRIBUTING.md
+@@ -19,8 +19,8 @@ Thank you for taking the time to contribute. This document covers how to set up
+ ### 1. Clone and set up
+ 
+ ```bash
+-git clone https://github.com/kumarclaude4-hash/DuoFat.git
+-cd DuoFat
++git clone https://github.com/kumarclaude4-hash/DuoFatass.git
++cd DuoFatass
+ 
+ # Write local SDK path
+ echo "sdk.dir=$ANDROID_SDK_ROOT" > local.properties
+@@ -28,10 +28,8 @@ echo "sdk.dir=$ANDROID_SDK_ROOT" > local.properties
+ # Write a stub google-services.json for local builds
+ cp app/google-services.json.template app/google-services.json
+ 
+-# Write a stub service-account.json
+-mkdir -p app/src/main/assets
+-echo '{"type":"service_account","project_id":"duoshield-8caf1"}' \
+-  > app/src/main/assets/service-account.json
++# NOTE: Never create app/src/main/assets/service-account.json — admin credentials
++# must never be packaged into the APK (enforced by CI and build scripts).
+ ```
+ 
+ ### 2. Compile check
+diff --git a/SECURITY.md b/SECURITY.md
+index 1282615..dac2e27 100644
+--- a/SECURITY.md
++++ b/SECURITY.md
+@@ -4,8 +4,8 @@
+ 
+ | Version | Supported |
+ |---------|-----------|
+-| 1.3.x   | ✅ Active |
+-| < 1.3   | ❌ End of life |
++| 1.6.x   | ✅ Active |
++| < 1.6   | ❌ End of life |
+ 
+ ## Reporting a vulnerability
+ 
+@@ -46,11 +46,11 @@ If the issue is confirmed, a patch will be released as soon as possible. Credit
+ 
+ ### Firestore security rules
+ 
+-- All reads and writes are gated on `request.auth.uid == userId`.
++- Private user collections are gated on `request.auth.uid == userId` and `accountNotLocked(request.auth.uid)`; public contact-discovery profiles (`users/{uid}`, `identities/{userId}`) are readable by authenticated, non-locked users with strict schema allow-lists.
+ - Users can only read messages in conversations they participate in (`participants` array membership check).
+-- Firestore rules are tested with the Firebase emulator suite on every change (see `.github/workflows/firestore.yml`).
++- Firestore rules are tested with the Firebase emulator suite on every change (see `.github/workflows/firestore-rules-test.yml`).
+ 
+ ### Known limitations / deferred hardening
+ 
+-- Android activities apply `FLAG_SECURE` by default to block screenshots, screen recording, and recents thumbnails. The Security & Privacy setting is an explicit opt-in that persists the user's choice; a fresh install defaults to protection. Verify behavior on supported devices before release.
++- Screenshots and screen recording are temporarily allowed globally across Android activities until app finalization (PR #296); `FLAG_SECURE` enforcement will be re-evaluated before final production sign-off.
+ - Cloud Functions are not used for key operations; all sensitive logic is on-device.
+diff --git a/app/build.gradle b/app/build.gradle
+index 5db27d5..c02fa6c 100644
+--- a/app/build.gradle
++++ b/app/build.gradle
+@@ -46,7 +46,7 @@ android {
+         // build, so the lookup itself is gone, not just its output.
+         def b2Bucket  = (localProps.getProperty('b2.bucket',          '') ?: '').trim()
+         def b2Region  = (localProps.getProperty('b2.region',          '') ?: '').trim()
+-        if (b2Bucket.isEmpty())  b2Bucket  = (System.getenv('B2_BUCKET')          ?: 'yyush-duoshield').trim()
++        if (b2Bucket.isEmpty())  b2Bucket  = (System.getenv('B2_BUCKET')          ?: 'duoshield-cold').trim()
+         if (b2Region.isEmpty())  b2Region  = (System.getenv('B2_REGION')          ?: 'eu-central-003').trim()
+         def b2Endpoint = "https://s3.${b2Region}.backblazeb2.com"
+         // F9 fix: B2 credentials removed from APK — server generates presigned
+@@ -118,7 +118,7 @@ android {
+             if (ksFile.exists() && ksPwd != null) {
+                 storeFile     ksFile
+                 storePassword ksPwd.trim()
+-                keyAlias      kAlias != null ? kAlias.trim().toLowerCase() : ''
++                keyAlias      kAlias != null ? kAlias.trim() : ''
+                 keyPassword   kPwd   != null ? kPwd.trim()   : ''
+             }
+         }
+@@ -204,7 +204,7 @@ android {
+     }
+ 
+     lint {
+-        abortOnError false
++        abortOnError true
+         checkDependencies false
+     }
+ 
+diff --git a/app/src/main/java/com/duoshield/app/BaseActivity.java b/app/src/main/java/com/duoshield/app/BaseActivity.java
+index 06af2ad..06de973 100644
+--- a/app/src/main/java/com/duoshield/app/BaseActivity.java
++++ b/app/src/main/java/com/duoshield/app/BaseActivity.java
+@@ -91,7 +91,7 @@ public class BaseActivity extends AppCompatActivity {
+             // Not an intentional sign-out — Firebase SDK may still be restoring
+             // its session. Fail closed on local PIN lock so cached Room UI is never
+             // exposed while FirebaseAuth.getCurrentUser() is transiently null.
+-            if (PinManager.hasPinSet(this) && AppLockManager.shouldLock(this)) {
++            if ((PinManager.hasPinSet(this) || PinManager.hasDevicePinSet(this)) && AppLockManager.shouldLock(this)) {
+                 LockScreenCover.show(this);
+                 if (!lockScreenActive) {
+                     lockScreenActive = true;
+diff --git a/app/src/main/java/com/duoshield/app/LockScreenActivity.java b/app/src/main/java/com/duoshield/app/LockScreenActivity.java
+index 7bbf9b4..8a63be2 100644
+--- a/app/src/main/java/com/duoshield/app/LockScreenActivity.java
++++ b/app/src/main/java/com/duoshield/app/LockScreenActivity.java
+@@ -90,8 +90,8 @@ public class LockScreenActivity extends AppCompatActivity {
+         fingerprintScanView = findViewById(R.id.fingerprintScanView);
+         ivLockShield        = findViewById(R.id.ivLockShield);
+ 
+-        // If no PIN has been set yet, skip lock entirely
+-        if (!PinManager.hasPinSet(this)) {
++        // If neither an account PIN nor a device PIN is set, skip lock entirely
++        if (!PinManager.hasPinSet(this) && !PinManager.hasDevicePinSet(this)) {
+             AppLockManager.onAppForegrounded(this);
+             finish();
+             return;
+@@ -246,7 +246,9 @@ public class LockScreenActivity extends AppCompatActivity {
+             // an observable timing side-channel that could tip off an attacker watching
+             // for exactly this kind of asymmetry.
+             boolean duress  = DuressManager.isDuressPin(this, entered);
+-            boolean real    = PinManager.verifyPin(this, entered);
++            boolean real    = PinManager.hasPinSet(this)
++                    ? PinManager.verifyPin(this, entered)
++                    : PinManager.verifyDevicePin(this, entered);
+             boolean correct = real;
+ 
+             // Defense in depth: if the entered code somehow matches BOTH slots, treat
+diff --git a/app/src/main/java/com/duoshield/app/MainActivity.java b/app/src/main/java/com/duoshield/app/MainActivity.java
+index fb7ad91..5b9169f 100644
+--- a/app/src/main/java/com/duoshield/app/MainActivity.java
++++ b/app/src/main/java/com/duoshield/app/MainActivity.java
+@@ -142,7 +142,7 @@ public class MainActivity extends AppCompatActivity {
+             Class<?> dest = PendingLockStore.isRotationPrimaryDone(this)
+                     ? ForcedDuressRotationActivity.class
+                     : ForcedPrimaryPinRotationActivity.class;
+-            Log.i("MainActivity", "route: → " + dest.getSimpleName() + " (interrupted mid-rotation) uid=" + myUid);
++            Log.i("MainActivity", "route: → " + dest.getSimpleName() + " (interrupted mid-rotation) uid=" + com.duoshield.app.util.LogRedact.uid(myUid));
+             Intent rotationIntent = new Intent(this, dest);
+             startActivity(rotationIntent);
+             finish();
+@@ -166,10 +166,10 @@ public class MainActivity extends AppCompatActivity {
+             // restore) left the flag on with a real PIN present. Without this, the
+             // flag routed the user back here on every single launch.
+             if (PinManager.hasPinSet(this)) {
+-                Log.i("MainActivity", "route: clearing stale pending_pin_setup_ (PIN already set) uid=" + myUid);
++                Log.i("MainActivity", "route: clearing stale pending_pin_setup_ (PIN already set) uid=" + com.duoshield.app.util.LogRedact.uid(myUid));
+                 prefs.edit().remove("pending_pin_setup_" + myUid).apply();
+             } else {
+-                Log.i("MainActivity", "route: → SetupPinActivity (interrupted mid-setup) uid=" + myUid);
++                Log.i("MainActivity", "route: → SetupPinActivity (interrupted mid-setup) uid=" + com.duoshield.app.util.LogRedact.uid(myUid));
+                 Intent setupIntent = new Intent(this, SetupPinActivity.class);
+                 setupIntent.putExtra(SetupPinActivity.EXTRA_ACCOUNT_CREATED, true);
+                 setupIntent.putExtra(SetupPinActivity.EXTRA_RESUMED_SETUP, true);
+diff --git a/app/src/main/java/com/duoshield/app/SignInActivity.java b/app/src/main/java/com/duoshield/app/SignInActivity.java
+index e6743be..ac9cd56 100644
+--- a/app/src/main/java/com/duoshield/app/SignInActivity.java
++++ b/app/src/main/java/com/duoshield/app/SignInActivity.java
+@@ -261,10 +261,10 @@ public class SignInActivity extends AppCompatActivity {
+             // this account means setup did finish and the marker is stale, so clear it
+             // and carry on rather than re-prompting for a PIN the user already set.
+             if (PinManager.hasPinSet(this)) {
+-                Log.i(TAG, "route: clearing stale pending_pin_setup_ (PIN already set)  uid=" + uid);
++                Log.i(TAG, "route: clearing stale pending_pin_setup_ (PIN already set)  uid=" + com.duoshield.app.util.LogRedact.uid(uid));
+                 prefs.edit().remove("pending_pin_setup_" + uid).apply();
+             } else {
+-                Log.i(TAG, "route: → SetupPinActivity (interrupted mid-setup)  uid=" + uid);
++                Log.i(TAG, "route: → SetupPinActivity (interrupted mid-setup)  uid=" + com.duoshield.app.util.LogRedact.uid(uid));
+                 Intent setupIntent = new Intent(this, SetupPinActivity.class);
+                 setupIntent.putExtra(SetupPinActivity.EXTRA_ACCOUNT_CREATED, true);
+                 setupIntent.putExtra(SetupPinActivity.EXTRA_RESUMED_SETUP, true);
+@@ -275,7 +275,7 @@ public class SignInActivity extends AppCompatActivity {
+             }
+         }
+ 
+-        Log.i(TAG, "route: → ConversationListActivity  uid=" + uid);
++        Log.i(TAG, "route: → ConversationListActivity  uid=" + com.duoshield.app.util.LogRedact.uid(uid));
+         Intent intent = new Intent(this, ConversationListActivity.class);
+         intent.setFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TASK);
+         startActivity(intent);
+diff --git a/app/src/main/java/com/duoshield/app/backup/MediaRestoreHelper.java b/app/src/main/java/com/duoshield/app/backup/MediaRestoreHelper.java
+index 1f365b6..a69448f 100644
+--- a/app/src/main/java/com/duoshield/app/backup/MediaRestoreHelper.java
++++ b/app/src/main/java/com/duoshield/app/backup/MediaRestoreHelper.java
+@@ -76,21 +76,29 @@ public final class MediaRestoreHelper {
+                                      ProgressCallback callback) {
+         if (ctx == null || messages == null || messages.isEmpty()) return;
+ 
+-        ExecutorService pool      = Executors.newFixedThreadPool(MAX_THREADS);
+-        AtomicInteger   done      = new AtomicInteger(0);
+-        int             submitted = 0;
+-
++        java.util.List<Message> b2Messages = new java.util.ArrayList<>();
+         for (Message msg : messages) {
+             String mediaUrl = msg.getMediaUrl();
+             String mediaKey = msg.getMediaKey();
+-
+             if (!B2StorageHelper.isB2Path(mediaUrl)) continue;
+             if (mediaKey == null || mediaKey.isEmpty()) continue;
++            b2Messages.add(msg);
++        }
++
++        if (b2Messages.isEmpty()) {
++            Log.d(TAG, "No B2 media to pre-cache.");
++            return;
++        }
+ 
+-            final String path      = mediaUrl;
+-            final String key       = mediaKey;
+-            final int    finalTotal = submitted + 1; // updated after loop via wrapper
++        final int total = b2Messages.size();
++        if (callback != null) callback.onProgress(0, total);
+ 
++        ExecutorService pool = Executors.newFixedThreadPool(MAX_THREADS);
++        AtomicInteger   done = new AtomicInteger(0);
++
++        for (Message msg : b2Messages) {
++            final String path = msg.getMediaUrl();
++            final String key  = msg.getMediaKey();
+             pool.submit(() -> {
+                 try {
+                     B2StorageHelper.preCacheSync(ctx, path, key);
+@@ -98,21 +106,11 @@ public final class MediaRestoreHelper {
+                     Log.w(TAG, "preCacheMedia: failed for " + com.duoshield.app.util.LogRedact.metadata(path) + " (" + com.duoshield.app.util.LogRedact.error(e) + ")");
+                 } finally {
+                     int d = done.incrementAndGet();
+-                    if (callback != null) callback.onProgress(d, 0); // total patched below
++                    if (callback != null) callback.onProgress(d, total);
+                 }
+             });
+-            submitted++;
+         }
+ 
+-        if (submitted == 0) {
+-            Log.d(TAG, "No B2 media to pre-cache.");
+-            return;
+-        }
+-
+-        // Now that we know the real total, report initial state
+-        final int total = submitted;
+-        if (callback != null) callback.onProgress(0, total);
+-
+         // Re-wrap with correct total: replace the 0 sentinel in the lambda above
+         // by resetting and using a second AtomicInteger that holds the total.
+         // Simpler approach: re-submit an accounting task that re-fires progress
+diff --git a/app/src/main/java/com/duoshield/app/call/IncomingCallWatcher.java b/app/src/main/java/com/duoshield/app/call/IncomingCallWatcher.java
+index fb9387d..372a04f 100644
+--- a/app/src/main/java/com/duoshield/app/call/IncomingCallWatcher.java
++++ b/app/src/main/java/com/duoshield/app/call/IncomingCallWatcher.java
+@@ -167,7 +167,7 @@ public class IncomingCallWatcher {
+                 live != null && live.isActive(),
+                 live != null ? live.callId() : null,
+                 callId)) {
+-            Log.i(TAG, "Auto-rejecting incoming call " + callId + " — already in active call");
++            Log.i(TAG, "Auto-rejecting incoming call " + com.duoshield.app.util.LogRedact.metadata(callId) + " — already in active call");
+             new CallSignalRepository(context).writeBusy(callId);
+             notifyMissedWhileBusy(callerId, callId);
+             return;
+diff --git a/app/src/main/java/com/duoshield/app/call/TurnCredentialCache.java b/app/src/main/java/com/duoshield/app/call/TurnCredentialCache.java
+index 4079fe6..aea3882 100644
+--- a/app/src/main/java/com/duoshield/app/call/TurnCredentialCache.java
++++ b/app/src/main/java/com/duoshield/app/call/TurnCredentialCache.java
+@@ -117,6 +117,26 @@ public class TurnCredentialCache {
+     }
+ 
+     /** Returns true if credentials are present and younger than {@link #TTL_MS}. */
++    /** Wipes in-memory and on-disk cached TURN credentials (e.g. on sign-out or wipe). */
++    public static synchronized void clear(Context context) {
++        TurnCredentialCache cache = get();
++        cache.urls = null;
++        cache.username = null;
++        cache.credential = null;
++        cache.fetchedAtMs = 0L;
++        try {
++            if (cache.prefs != null) {
++                cache.prefs.edit().clear().commit();
++            } else if (context != null) {
++                context.getApplicationContext()
++                        .getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
++                        .edit().clear().commit();
++            }
++        } catch (Exception e) {
++            Log.w(TAG, "Failed to clear TURN cache prefs: " + com.duoshield.app.util.LogRedact.error(e));
++        }
++    }
++
+     public synchronized boolean isValid() {
+         return urls != null && username != null && credential != null
+                 && (System.currentTimeMillis() - fetchedAtMs) < TTL_MS;
+diff --git a/app/src/main/java/com/duoshield/app/crypto/signal/SignalKeyManager.java b/app/src/main/java/com/duoshield/app/crypto/signal/SignalKeyManager.java
+index 8c909b1..68e0b3b 100644
+--- a/app/src/main/java/com/duoshield/app/crypto/signal/SignalKeyManager.java
++++ b/app/src/main/java/com/duoshield/app/crypto/signal/SignalKeyManager.java
+@@ -635,23 +635,25 @@ public final class SignalKeyManager {
+      * invoked. If the pool has dropped below the replenishment threshold it will
+      * automatically generate and upload a fresh batch in the background.
+      */
+-    public static void consumePreKey(Context ctx, int id) {
+-        SharedPreferences prefs = SecurePrefs.get(ctx);
+-        String idsStr = prefs.getString(KEY_PREKEY_IDS, "");
++    private static final Object PREKEY_LOCK = new Object();
+ 
+-        // Remove the individual key
+-        prefs.edit().remove(KEY_PREKEY_PREFIX + id).apply();
+-
+-        // Remove the ID from the master list
+-        if (!idsStr.isEmpty()) {
+-            StringBuilder remaining = new StringBuilder();
+-            for (String part : idsStr.split(",")) {
+-                if (!part.trim().equals(String.valueOf(id))) {
+-                    if (remaining.length() > 0) remaining.append(',');
+-                    remaining.append(part.trim());
++    public static void consumePreKey(Context ctx, int id) {
++        synchronized (PREKEY_LOCK) {
++            SharedPreferences prefs = SecurePrefs.get(ctx);
++            String idsStr = prefs.getString(KEY_PREKEY_IDS, "");
++            SharedPreferences.Editor ed = prefs.edit().remove(KEY_PREKEY_PREFIX + id);
++            if (!idsStr.isEmpty()) {
++                StringBuilder remaining = new StringBuilder();
++                for (String part : idsStr.split(",")) {
++                    String trimmed = part.trim();
++                    if (!trimmed.isEmpty() && !trimmed.equals(String.valueOf(id))) {
++                        if (remaining.length() > 0) remaining.append(',');
++                        remaining.append(trimmed);
++                    }
+                 }
++                ed.putString(KEY_PREKEY_IDS, remaining.toString());
+             }
+-            prefs.edit().putString(KEY_PREKEY_IDS, remaining.toString()).apply();
++            ed.commit();
+         }
+         Log.d(TAG, "One-time pre-key #" + id + " consumed and removed from local store.");
+ 
+diff --git a/app/src/main/java/com/duoshield/app/db/B2CleanupWorker.java b/app/src/main/java/com/duoshield/app/db/B2CleanupWorker.java
+index b66f8c2..76ed215 100644
+--- a/app/src/main/java/com/duoshield/app/db/B2CleanupWorker.java
++++ b/app/src/main/java/com/duoshield/app/db/B2CleanupWorker.java
+@@ -112,6 +112,7 @@ public class B2CleanupWorker extends Worker {
+         OneTimeWorkRequest req = new OneTimeWorkRequest.Builder(B2CleanupWorker.class)
+                 .setInitialDelay(24, TimeUnit.HOURS)
+                 .setInputData(data)
++                .addTag("b2_cleanup")
+                 .addTag("b2_cleanup_" + messageId)
+                 .build();
+ 
+diff --git a/app/src/main/java/com/duoshield/app/notifications/DuoShieldMessagingService.java b/app/src/main/java/com/duoshield/app/notifications/DuoShieldMessagingService.java
+index 3dece04..e732fd6 100644
+--- a/app/src/main/java/com/duoshield/app/notifications/DuoShieldMessagingService.java
++++ b/app/src/main/java/com/duoshield/app/notifications/DuoShieldMessagingService.java
+@@ -146,6 +146,10 @@ public class DuoShieldMessagingService extends FirebaseMessagingService {
+     }
+ 
+     private void handleCallInvite(Map<String, String> data) {
++        if (com.duoshield.app.security.DuressManager.isResetPending(this)
++                || com.google.firebase.auth.FirebaseAuth.getInstance().getCurrentUser() == null) {
++            return;
++        }
+         String callId     = data.get("callId");
+         String callerId   = data.get("callerId");
+         String callerName = data.get("callerName");
+@@ -175,7 +179,7 @@ public class DuoShieldMessagingService extends FirebaseMessagingService {
+                 live != null && live.isActive(),
+                 live != null ? live.callId() : null,
+                 callId)) {
+-            Log.i(TAG, "Auto-rejecting FCM call_invite " + callId + " — already in active call");
++            Log.i(TAG, "Auto-rejecting FCM call_invite " + com.duoshield.app.util.LogRedact.metadata(callId) + " — already in active call");
+             new com.duoshield.app.call.CallSignalRepository(this).writeBusy(callId);
+             NotificationHelper.createChannel(this);
+             NotificationStyler.showMissedCall(this, callerName, callId);
+@@ -194,6 +198,10 @@ public class DuoShieldMessagingService extends FirebaseMessagingService {
+     }
+ 
+     private void acknowledgeDelivery(String chatId, String messageId, String msgType) {
++        if (com.duoshield.app.security.DuressManager.isResetPending(this)
++                || com.google.firebase.auth.FirebaseAuth.getInstance().getCurrentUser() == null) {
++            return;
++        }
+         // The FCM data payload can still land after the recipient has already opened
+         // the chat and marked the message "read" (e.g. the push was delayed, or the
+         // chat was foregrounded from a different trigger). An unconditional
+diff --git a/app/src/main/java/com/duoshield/app/security/DuressManager.java b/app/src/main/java/com/duoshield/app/security/DuressManager.java
+index 4fcb9e6..a5e0f3c 100644
+--- a/app/src/main/java/com/duoshield/app/security/DuressManager.java
++++ b/app/src/main/java/com/duoshield/app/security/DuressManager.java
+@@ -1065,11 +1065,16 @@ public class DuressManager {
+                     android.util.Log.w("DuressManager", "requestLockNonce: server returned HTTP " + code);
+                     return null;
+                 }
+-                InputStream is = conn.getInputStream();
+                 ByteArrayOutputStream buf = new ByteArrayOutputStream();
+-                byte[] tmp = new byte[2048];
+-                int n;
+-                while ((n = is.read(tmp)) != -1) buf.write(tmp, 0, n);
++                try (InputStream is = conn.getInputStream()) {
++                    byte[] tmp = new byte[2048];
++                    int n;
++                    int totalRead = 0;
++                    while ((n = is.read(tmp)) != -1 && totalRead < 16_384) {
++                        buf.write(tmp, 0, n);
++                        totalRead += n;
++                    }
++                }
+                 String body = buf.toString("UTF-8");
+                 JSONObject json = new JSONObject(body);
+                 String nonce = json.optString("nonce", null);
+@@ -1090,9 +1095,15 @@ public class DuressManager {
+     // ── Internal helpers ──────────────────────────────────────────────────────
+ 
+     private static byte[] pbkdf2(String pin, byte[] salt) throws Exception {
+-        KeySpec spec = new PBEKeySpec(pin.toCharArray(), salt, ITERATIONS, KEY_LEN);
+-        SecretKeyFactory skf = SecretKeyFactory.getInstance("PBKDF2WithHmacSHA256");
+-        return skf.generateSecret(spec).getEncoded();
++        char[] chars = pin.toCharArray();
++        PBEKeySpec spec = new PBEKeySpec(chars, salt, ITERATIONS, KEY_LEN);
++        try {
++            SecretKeyFactory skf = SecretKeyFactory.getInstance("PBKDF2WithHmacSHA256");
++            return skf.generateSecret(spec).getEncoded();
++        } finally {
++            spec.clearPassword();
++            java.util.Arrays.fill(chars, '\0');
++        }
+     }
+ 
+     private static void deleteDir(java.io.File dir) {
+diff --git a/app/src/main/java/com/duoshield/app/security/PinKeyGate.java b/app/src/main/java/com/duoshield/app/security/PinKeyGate.java
+index a1dc064..0ce95c9 100644
+--- a/app/src/main/java/com/duoshield/app/security/PinKeyGate.java
++++ b/app/src/main/java/com/duoshield/app/security/PinKeyGate.java
+@@ -284,10 +284,12 @@ public final class PinKeyGate {
+                         "Keystore layer failed to decrypt: " + e.getClass().getSimpleName(), e);
+             }
+ 
+-            // Inner layer: the PIN. A tag failure here — and only here — means
+-            // the PIN was wrong.
++            // Inner layer: the PIN. Missing/corrupt salt is a gate-storage failure
++            // (never overwrite the stored salt on unwrap); a tag failure after
++            // reading a valid salt means the PIN was wrong.
++            byte[] salt = readSaltOrThrow(sp);
+             try {
+-                return gcmDecrypt(derivePinKey(pin, readOrCreateSalt(sp)), pinLayer);
++                return gcmDecrypt(derivePinKey(pin, salt), pinLayer);
+             } catch (Exception e) {
+                 throw new WrongPinException("Incorrect PIN (authenticated decryption failed).");
+             }
+@@ -445,6 +447,23 @@ public final class PinKeyGate {
+ 
+     // ── Crypto helpers ───────────────────────────────────────────────────────
+ 
++    private static byte[] readSaltOrThrow(SharedPreferences sp) throws GateUnavailableException {
++        String existing = sp.getString(KEY_SALT, null);
++        if (existing == null) {
++            throw new GateUnavailableException("Stored PBKDF2 salt is missing.");
++        }
++        byte[] s;
++        try {
++            s = Base64.decode(existing, Base64.NO_WRAP);
++        } catch (IllegalArgumentException e) {
++            throw new GateUnavailableException("Stored PBKDF2 salt is malformed.", e);
++        }
++        if (s.length != SALT_BYTES) {
++            throw new GateUnavailableException("Stored PBKDF2 salt has invalid length.");
++        }
++        return s;
++    }
++
+     private static byte[] readOrCreateSalt(SharedPreferences sp) {
+         String existing = sp.getString(KEY_SALT, null);
+         if (existing != null) {
+@@ -461,13 +480,17 @@ public final class PinKeyGate {
+     }
+ 
+     private static SecretKey derivePinKey(String pin, byte[] salt) throws Exception {
+-        KeySpec spec = new PBEKeySpec(pin.toCharArray(), salt, ITERATIONS, DERIVED_KEY_BITS);
+-        byte[] derived = SecretKeyFactory.getInstance("PBKDF2WithHmacSHA256")
+-                .generateSecret(spec).getEncoded();
++        char[] chars = pin.toCharArray();
++        PBEKeySpec spec = new PBEKeySpec(chars, salt, ITERATIONS, DERIVED_KEY_BITS);
++        byte[] derived = null;
+         try {
++            derived = SecretKeyFactory.getInstance("PBKDF2WithHmacSHA256")
++                    .generateSecret(spec).getEncoded();
+             return new SecretKeySpec(derived, "AES");
+         } finally {
+-            Arrays.fill(derived, (byte) 0);
++            spec.clearPassword();
++            Arrays.fill(chars, '\0');
++            if (derived != null) Arrays.fill(derived, (byte) 0);
+         }
+     }
+ 
+diff --git a/app/src/main/java/com/duoshield/app/ui/AddContactActivity.java b/app/src/main/java/com/duoshield/app/ui/AddContactActivity.java
+index 1bd2a45..ccac251 100644
+--- a/app/src/main/java/com/duoshield/app/ui/AddContactActivity.java
++++ b/app/src/main/java/com/duoshield/app/ui/AddContactActivity.java
+@@ -339,6 +339,7 @@ public class AddContactActivity extends BaseActivity {
+             try {
+                 String decoded = decodeQrFromUri(imageUri);
+                 runOnUiThread(() -> {
++                    if (isFinishing() || isDestroyed()) return;
+                     showLoading(false);
+                     setInputsEnabled(true);
+                     if (decoded == null || decoded.isEmpty()) {
+@@ -355,6 +356,7 @@ public class AddContactActivity extends BaseActivity {
+                 });
+             } catch (Exception e) {
+                 runOnUiThread(() -> {
++                    if (isFinishing() || isDestroyed()) return;
+                     showLoading(false);
+                     setInputsEnabled(true);
+                     Toast.makeText(this, "Could not read QR from image. Try a clearer photo.",
+@@ -364,12 +366,26 @@ public class AddContactActivity extends BaseActivity {
+         }, "qr-gallery-decode").start();
+     }
+ 
+-    /** Decodes a QR code from a gallery image URI using ZXing. */
++    /** Decodes a QR code from a gallery image URI using ZXing (bounded downsample). */
+     private String decodeQrFromUri(Uri uri) throws Exception {
+-        InputStream is = getContentResolver().openInputStream(uri);
+-        if (is == null) throw new Exception("Cannot open image");
+-        Bitmap bitmap = BitmapFactory.decodeStream(is);
+-        is.close();
++        BitmapFactory.Options bounds = new BitmapFactory.Options();
++        bounds.inJustDecodeBounds = true;
++        try (InputStream isBounds = getContentResolver().openInputStream(uri)) {
++            if (isBounds == null) throw new Exception("Cannot open image");
++            BitmapFactory.decodeStream(isBounds, null, bounds);
++        }
++        int sampleSize = 1;
++        int maxDim = Math.max(bounds.outWidth, bounds.outHeight);
++        while (maxDim / sampleSize > 2048) {
++            sampleSize *= 2;
++        }
++        BitmapFactory.Options opts = new BitmapFactory.Options();
++        opts.inSampleSize = sampleSize;
++        Bitmap bitmap;
++        try (InputStream is = getContentResolver().openInputStream(uri)) {
++            if (is == null) throw new Exception("Cannot open image");
++            bitmap = BitmapFactory.decodeStream(is, null, opts);
++        }
+         if (bitmap == null) throw new Exception("Cannot decode image");
+ 
+         int   width  = bitmap.getWidth();
+diff --git a/app/src/main/java/com/duoshield/app/ui/ForcedDuressRotationActivity.java b/app/src/main/java/com/duoshield/app/ui/ForcedDuressRotationActivity.java
+index b08c2d9..6989b4b 100644
+--- a/app/src/main/java/com/duoshield/app/ui/ForcedDuressRotationActivity.java
++++ b/app/src/main/java/com/duoshield/app/ui/ForcedDuressRotationActivity.java
+@@ -405,19 +405,26 @@ public class ForcedDuressRotationActivity extends AppCompatActivity {
+             os.write(body.getBytes("UTF-8"));
+         }
+ 
+-        int code = conn.getResponseCode();
+-        String response = "";
+-        java.io.InputStream responseStream = code >= 200 && code < 300
+-                ? conn.getInputStream() : conn.getErrorStream();
+-        if (responseStream != null) {
+-            try (java.io.BufferedReader reader = new java.io.BufferedReader(
+-                    new java.io.InputStreamReader(responseStream, "UTF-8"))) {
+-                String line;
+-                while ((line = reader.readLine()) != null) response += line;
++        int code;
++        try {
++            code = conn.getResponseCode();
++            java.io.InputStream responseStream = code >= 200 && code < 300
++                    ? conn.getInputStream() : conn.getErrorStream();
++            if (responseStream != null) {
++                try (java.io.BufferedReader reader = new java.io.BufferedReader(
++                        new java.io.InputStreamReader(responseStream, "UTF-8"))) {
++                    char[] cbuf = new char[1024];
++                    int total = 0;
++                    int r;
++                    while ((r = reader.read(cbuf)) != -1 && total < 16_384) {
++                        total += r;
++                    }
++                }
+             }
++        } finally {
++            conn.disconnect();
+         }
+         android.util.Log.d("ForcedDuressRotation", "acknowledgeRotation server response: HTTP " + code);
+-        conn.disconnect();
+         if (code < 200 || code >= 300) {
+             // 403 from THIS endpoint is unambiguous: the token-UID-mismatch branch
+             // (also a 403) can never fire here because userId is always
+@@ -428,10 +435,9 @@ public class ForcedDuressRotationActivity extends AppCompatActivity {
+             // exists) stays a plain IOException so the retry panel's existing
+             // "check your connection" copy is unchanged for those.
+             if (code == 403) {
+-                throw new RotationDeniedException(
+-                        "Rotation acknowledgement refused (HTTP 403): " + response);
++                throw new RotationDeniedException("Rotation acknowledgement refused (HTTP 403)");
+             }
+-            throw new java.io.IOException("Rotation acknowledgement failed (HTTP " + code + "): " + response);
++            throw new java.io.IOException("Rotation acknowledgement failed (HTTP " + code + ")");
+         }
+     }
+ 
+diff --git a/app/src/main/java/com/duoshield/app/util/AppLockManager.java b/app/src/main/java/com/duoshield/app/util/AppLockManager.java
+index b6a7fc6..a38fae5 100644
+--- a/app/src/main/java/com/duoshield/app/util/AppLockManager.java
++++ b/app/src/main/java/com/duoshield/app/util/AppLockManager.java
+@@ -121,8 +121,8 @@ public class AppLockManager {
+      * biometric just provides a faster path to unlock.
+      */
+     public static boolean shouldLock(Context ctx) {
+-        // Require PIN — biometric is auth method, not lock trigger (Bug 9 fix)
+-        if (!PinManager.hasPinSet(ctx)) return false;
++        // Require an account or device PIN — biometric is auth method, not lock trigger (Bug 9 fix)
++        if (!PinManager.hasPinSet(ctx) && !PinManager.hasDevicePinSet(ctx)) return false;
+         SharedPreferences prefs = ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE);
+         long bgTs = prefs.getLong(KEY_LOCK_TS, 0);
+         if (bgTs == 0) return false;
+diff --git a/app/src/main/java/com/duoshield/app/util/AppUpdateHelper.java b/app/src/main/java/com/duoshield/app/util/AppUpdateHelper.java
+index 4070974..778951c 100644
+--- a/app/src/main/java/com/duoshield/app/util/AppUpdateHelper.java
++++ b/app/src/main/java/com/duoshield/app/util/AppUpdateHelper.java
+@@ -215,7 +215,7 @@ public final class AppUpdateHelper {
+                     while ((n = in.read(buffer)) != -1) {
+                         fos.write(buffer, 0, n);
+                         read += n;
+-                        int percent = total > 0 ? Math.min(99, (read * 100) / total) : -1;
++                        int percent = total > 0 ? (int) Math.min(99L, (read * 100L) / total) : -1;
+                         if (percent != last) {
+                             last = percent;
+                             int progress = percent;
+diff --git a/app/src/main/java/com/duoshield/app/util/B2StorageHelper.java b/app/src/main/java/com/duoshield/app/util/B2StorageHelper.java
+index 4886b46..670d8f9 100644
+--- a/app/src/main/java/com/duoshield/app/util/B2StorageHelper.java
++++ b/app/src/main/java/com/duoshield/app/util/B2StorageHelper.java
+@@ -344,12 +344,19 @@ public final class B2StorageHelper {
+      *         equals {@code conversationId}.
+      */
+     public static boolean isOwnedB2Path(String b2Path, String conversationId) {
+-        if (!isB2Path(b2Path) || conversationId == null) return false;
+-        // Object key after the "b2:" prefix: "media/<convId>/..." or "voice/<convId>/..."
++        if (!isB2Path(b2Path) || conversationId == null || conversationId.isEmpty()) return false;
++        // Object key after the "b2:" prefix: "media/<convId>/<filename>" or "voice/<convId>/<filename>"
+         String objectKey = toObjectKey(b2Path);
+         String[] parts = objectKey.split("/", 3);
+-        // parts[0] = "media" or "voice", parts[1] = conversationId, parts[2] = filename
+-        return parts.length >= 2 && conversationId.equals(parts[1]);
++        if (parts.length != 3) return false;
++        if (!"media".equals(parts[0]) && !"voice".equals(parts[0])) return false;
++        if (!conversationId.equals(parts[1])) return false;
++        String fileName = parts[2];
++        if (fileName.isEmpty() || fileName.contains("..") || fileName.contains("/")
++                || fileName.contains("\\") || fileName.contains("%")) {
++            return false;
++        }
++        return true;
+     }
+ 
+     /** Strips the "b2:" prefix to get the raw S3 object key. */
+diff --git a/app/src/main/java/com/duoshield/app/util/PinManager.java b/app/src/main/java/com/duoshield/app/util/PinManager.java
+index 323e134..958f5db 100644
+--- a/app/src/main/java/com/duoshield/app/util/PinManager.java
++++ b/app/src/main/java/com/duoshield/app/util/PinManager.java
+@@ -484,10 +484,12 @@ public class PinManager {
+     public static void clearPin(Context ctx) {
+         String key = pinKey();
+         if (key == null) return;
+-        SecurePrefs.get(ctx).edit()
++        FirebaseUser user = FirebaseAuth.getInstance().getCurrentUser();
++        SharedPreferences.Editor ed = SecurePrefs.get(ctx).edit()
+                 .remove(key)
+-                .remove(KEY_PIN_LEGACY)
+-                .apply();
++                .remove(KEY_PIN_LEGACY);
++        if (user != null) ed.remove(KEY_LEN_PREFIX + user.getUid());
++        ed.commit();
+     }
+ 
+     // ── Device-scoped gate PIN ────────────────────────────────────────────
+diff --git a/app/src/main/java/com/duoshield/app/util/SecurePrefs.java b/app/src/main/java/com/duoshield/app/util/SecurePrefs.java
+index 6ff78da..e6b580f 100644
+--- a/app/src/main/java/com/duoshield/app/util/SecurePrefs.java
++++ b/app/src/main/java/com/duoshield/app/util/SecurePrefs.java
+@@ -251,8 +251,11 @@ public class SecurePrefs {
+                 Log.d(TAG, "ESP tier 1b (StrongBox) unavailable for " + fileName + ": "
+                         + eSb.getClass().getSimpleName());
+                 // A failed attempt can leave a half-created alias behind, which would
+-                // then poison tier 2. Clear it before falling through.
+-                deleteMasterKeyAlias("post-StrongBox-failure");
++                // then poison tier 2. Only clear the shared master key alias when
++                // opening the primary file; never destroy it for secondary files.
++                if (PREFS_FILE.equals(fileName)) {
++                    deleteMasterKeyAlias("post-StrongBox-failure");
++                }
+             }
+         }
+ 
+@@ -269,9 +272,11 @@ public class SecurePrefs {
+                     + e2.getClass().getSimpleName() + ": " + com.duoshield.app.util.LogRedact.error(e2));
+         }
+ 
+-        // ── Tier 3: delete corrupted alias + retry ────────────────────────────
++        // ── Tier 3: delete corrupted alias + retry (primary file only) ────────
+         try {
+-            deleteMasterKeyAlias("corrupted-alias-recovery");
++            if (PREFS_FILE.equals(fileName)) {
++                deleteMasterKeyAlias("corrupted-alias-recovery");
++            }
+             SharedPreferences sp = buildWithExplicitSpec(appCtx, fileName, false);
+             Log.i(TAG, "ESP ready (tier 3 — alias cleared + software spec) for " + fileName + ".");
+             return finish(appCtx, fileName, sp, SecurityTier.SOFTWARE);
+diff --git a/app/src/main/java/com/duoshield/app/util/WipeHelper.java b/app/src/main/java/com/duoshield/app/util/WipeHelper.java
+index c414822..22848a5 100644
+--- a/app/src/main/java/com/duoshield/app/util/WipeHelper.java
++++ b/app/src/main/java/com/duoshield/app/util/WipeHelper.java
+@@ -158,6 +158,19 @@ public class WipeHelper {
+         } catch (Exception e) {
+             Log.e(TAG, "Failed to clear SeedPhraseHelper derivation cache during wipe (" + com.duoshield.app.util.LogRedact.error(e) + ")");
+         }
++        try {
++            com.duoshield.app.security.SessionKeyHolder.lock();
++            if (mode == WipeMode.DURESS) {
++                com.duoshield.app.security.PinKeyGate.clear(appCtx);
++            }
++        } catch (Exception e) {
++            Log.e(TAG, "Failed to clear session/PIN key gate during wipe (" + com.duoshield.app.util.LogRedact.error(e) + ")");
++        }
++        try {
++            com.duoshield.app.call.TurnCredentialCache.clear(appCtx);
++        } catch (Exception e) {
++            Log.w(TAG, "Failed to clear TURN credential cache during wipe (non-fatal): " + com.duoshield.app.util.LogRedact.error(e));
++        }
+ 
+         // Step 5: Close the Room singleton BEFORE deleting the file, so the cached
+         // instance cannot point at a deleted database on next access.
+@@ -175,6 +188,16 @@ public class WipeHelper {
+         try { com.duoshield.app.util.SelfDestructScheduler.cancel(appCtx); } catch (Exception e) {
+             Log.w(TAG, "SelfDestructScheduler.cancel() failed during wipe (non-fatal): " + com.duoshield.app.util.LogRedact.error(e));
+         }
++        try {
++            androidx.work.WorkManager wm = androidx.work.WorkManager.getInstance(appCtx);
++            wm.cancelUniqueWork("duoshield-message-outbox");
++            wm.cancelAllWorkByTag("b2_cleanup");
++            wm.cancelUniqueWork("SignalSignedPreKeyRotation");
++            wm.cancelUniqueWork("call_cleanup_periodic");
++            wm.cancelUniqueWork("StorageCleanup");
++        } catch (Exception e) {
++            Log.w(TAG, "WorkManager cancel failed during wipe (non-fatal): " + com.duoshield.app.util.LogRedact.error(e));
++        }
+ 
+         // DURESS only: destroy the contact backup so "Restore Contacts" cannot rebuild
+         // the social graph after a coerced wipe.
+@@ -192,8 +215,10 @@ public class WipeHelper {
+         prefs.edit().clear().commit();
+         appCtx.getSharedPreferences("duoshield_security_prefs", Context.MODE_PRIVATE)
+               .edit().clear().commit();
+-        appCtx.getSharedPreferences("duoshield_contacts_bak", Context.MODE_PRIVATE)
+-              .edit().clear().commit();
++        if (mode == WipeMode.DURESS) {
++            appCtx.getSharedPreferences("duoshield_contacts_bak", Context.MODE_PRIVATE)
++                  .edit().clear().commit();
++        }
+ 
+         // Step 8: Sign out of Firebase so no valid session token remains. Without this a
+         // forensic extraction could reuse the token against Firestore until it expires
+@@ -206,6 +231,12 @@ public class WipeHelper {
+ 
+         // Step 9: Delete the temp/export cache directory (thumbnails, chat-export ZIPs,
+         // transient decrypted files).
++        try {
++            deleteDir(new java.io.File(appCtx.getFilesDir(), "updates"));
++            androidx.core.app.NotificationManagerCompat.from(appCtx).cancelAll();
++        } catch (Exception e) {
++            Log.w(TAG, "Failed to clear updates/notifications during wipe (non-fatal): " + com.duoshield.app.util.LogRedact.error(e));
++        }
+         try {
+             deleteDir(appCtx.getCacheDir());
+         } catch (Exception ignored) {}
+diff --git a/build-apks.sh b/build-apks.sh
+index 8a4e877..4070199 100644
+--- a/build-apks.sh
++++ b/build-apks.sh
+@@ -73,6 +73,8 @@ if [ -z "${KEYSTORE_BASE64:-}" ]; then
+   exit 0
+ fi
+ 
++trap 'rm -f "$ROOT/app/duoshield-release.keystore"' EXIT
++umask 077
+ python3 - << 'PY'
+ import os, base64, sys
+ ks = os.environ.get("KEYSTORE_BASE64", "")
+diff --git a/build-release.sh b/build-release.sh
+index ed26db2..0d875f5 100644
+--- a/build-release.sh
++++ b/build-release.sh
+@@ -23,17 +23,16 @@ if [ -f app/src/main/assets/service-account.json ]; then
+ fi
+ echo "no admin service-account.json packaged (S08-C1) OK"
+ 
+-# Decode keystore from secret
+-python3 -c "import os,base64; open('/tmp/duoshield-release.jks','wb').write(base64.b64decode(os.environ['KEYSTORE_BASE64']))"
++# Decode keystore into app/duoshield-release.keystore (read by app/build.gradle via env vars,
++# avoiding passing secrets on the Gradle CLI) and always delete it on exit.
++trap 'rm -f app/duoshield-release.keystore' EXIT
++umask 077
++python3 -c "import os,base64; open('app/duoshield-release.keystore','wb').write(base64.b64decode(os.environ['KEYSTORE_BASE64']))"
+ echo "Keystore decoded OK"
+ 
+-# Build signed release APK
+-ANDROID_HOME=/home/runner/android-sdk ./gradlew :app:assembleRelease --no-daemon \
+-  -Pandroid.injected.signing.store.file=/tmp/duoshield-release.jks \
+-  -Pandroid.injected.signing.store.password="$KEYSTORE_PASSWORD" \
+-  -Pandroid.injected.signing.key.alias="$KEY_ALIAS" \
+-  -Pandroid.injected.signing.key.password="$KEY_PASSWORD" \
+-  2>&1
++# Build signed release APKs (app/build.gradle reads KEYSTORE_PASSWORD, KEY_ALIAS, KEY_PASSWORD from env)
++ANDROID_HOME="${ANDROID_HOME:-/home/runner/android-sdk}" ./gradlew :app:assembleRelease --no-daemon 2>&1
+ 
+ echo ""
+-echo "✅ Signed APK ready at: app/build/outputs/apk/release/app-release.apk"
++echo "✅ Signed APKs ready in: app/build/outputs/apk/release/"
++ls -lh app/build/outputs/apk/release/*.apk 2>/dev/null || true
+diff --git a/firestore.rules b/firestore.rules
+index c6da77a..4e62a8a 100644
+--- a/firestore.rules
++++ b/firestore.rules
+@@ -81,6 +81,7 @@ service cloud.firestore {
+                     && request.resource.data.keys().hasOnly(
+                          ['fcmToken', 'platform', 'createdAt', 'updatedAt'])
+                     && request.resource.data.fcmToken is string
++                    && request.resource.data.fcmToken.size() > 0
+                     && request.resource.data.fcmToken.size() <= 4096
+                     && (!('platform' in request.resource.data)
+                         || request.resource.data.platform is string);
+@@ -203,7 +204,11 @@ service cloud.firestore {
+                       && request.resource.data.isEncrypted == resource.data.isEncrypted
+                       && (!('path' in request.resource.data.diff(resource.data).affectedKeys())
+                           || (request.resource.data.path == null
+-                              && request.resource.data.mediaExpired == true))
++                              && request.resource.data.mediaExpired == true
++                              && (resource.data.sender == request.auth.uid
++                                  || (resource.data.expiresAt is number
++                                      && resource.data.expiresAt > 0
++                                      && resource.data.expiresAt < request.time.toMillis()))))
+                       && (
+                         (resource.data.sender == request.auth.uid
+                          && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+@@ -221,7 +226,9 @@ service cloud.firestore {
+                               'reactions', 'reaction', 'path', 'mediaExpired'
+                             ])
+                          && (!('status' in request.resource.data.diff(resource.data).affectedKeys())
+-                             || request.resource.data.status in ['delivered', 'read']))
++                             || (request.resource.data.status in ['delivered', 'read']
++                                 && (resource.data.status != 'read'
++                                     || request.resource.data.status == 'read'))))
+                       );
+         // delete: only the original sender may delete their own message, OR either
+         // participant may delete a message whose immutable expiresAt deadline has
+@@ -429,22 +436,31 @@ service cloud.firestore {
+                     && (request.auth.uid == resource.data.callerId
+                         || request.auth.uid == resource.data.calleeId);
+ 
+-      // ICE candidates restricted to non-locked call participants only.
++      // ICE candidates restricted to non-locked call participants only;
++      // only the owning side may create/update its own candidates (both may read/delete).
+       match /callerCandidates/{candId} {
+-        allow read, write: if request.auth != null
+-                           && accountNotLocked(request.auth.uid)
+-                           && (request.auth.uid ==
+-                                 get(/databases/$(database)/documents/calls/$(callId)).data.callerId
+-                               || request.auth.uid ==
+-                                 get(/databases/$(database)/documents/calls/$(callId)).data.calleeId);
++        allow read, delete: if request.auth != null
++                            && accountNotLocked(request.auth.uid)
++                            && (request.auth.uid ==
++                                  get(/databases/$(database)/documents/calls/$(callId)).data.callerId
++                                || request.auth.uid ==
++                                  get(/databases/$(database)/documents/calls/$(callId)).data.calleeId);
++        allow create, update: if request.auth != null
++                              && accountNotLocked(request.auth.uid)
++                              && request.auth.uid ==
++                                   get(/databases/$(database)/documents/calls/$(callId)).data.callerId;
+       }
+       match /calleeCandidates/{candId} {
+-        allow read, write: if request.auth != null
+-                           && accountNotLocked(request.auth.uid)
+-                           && (request.auth.uid ==
+-                                 get(/databases/$(database)/documents/calls/$(callId)).data.callerId
+-                               || request.auth.uid ==
+-                                 get(/databases/$(database)/documents/calls/$(callId)).data.calleeId);
++        allow read, delete: if request.auth != null
++                            && accountNotLocked(request.auth.uid)
++                            && (request.auth.uid ==
++                                  get(/databases/$(database)/documents/calls/$(callId)).data.callerId
++                                || request.auth.uid ==
++                                  get(/databases/$(database)/documents/calls/$(callId)).data.calleeId);
++        allow create, update: if request.auth != null
++                              && accountNotLocked(request.auth.uid)
++                              && request.auth.uid ==
++                                   get(/databases/$(database)/documents/calls/$(callId)).data.calleeId;
+       }
+ 
+       // Ephemeral in-call chat messages (InCallChatActivity).
+@@ -519,10 +535,16 @@ service cloud.firestore {
+     // token-minting server. A client can only complete an existing legacy record
+     // for its own deterministic Firebase UID; it cannot retarget another account.
+     match /identities/{userId} {
+-      allow read: if request.auth != null;
++      allow read: if request.auth != null
++                  && accountNotLocked(request.auth.uid);
+       allow create: if request.auth != null
++                    && accountNotLocked(request.auth.uid)
+                     && request.auth.uid == userId
+-                    && request.resource.data.uid == userId;
++                    && request.resource.data.uid == userId
++                    && request.resource.data.keys().hasOnly(['uid', 'identityPubKeyHash'])
++                    && (!('identityPubKeyHash' in request.resource.data)
++                        || (request.resource.data.identityPubKeyHash is string
++                            && request.resource.data.identityPubKeyHash.size() <= 128));
+       // S01-M2: `uid`/`identityPubKeyHash` were pinned (good — the anti-takeover
+       // continuity check) but nothing constrained any OTHER field the owner could add.
+       // identities/{userId} is world-readable (line above, the contact-lookup oracle),
+@@ -534,11 +556,15 @@ service cloud.firestore {
+       // client-issued update is exactly these two, and no client update ever legitimately
+       // introduces a new key.
+       allow update: if request.auth != null
++                    && accountNotLocked(request.auth.uid)
+                     && request.auth.uid == userId
+                     && resource.data.uid == userId
+                     && request.resource.data.uid == userId
+-                    && request.resource.data.identityPubKeyHash
+-                       == resource.data.identityPubKeyHash
++                    && ((!('identityPubKeyHash' in resource.data)
++                         && !('identityPubKeyHash' in request.resource.data))
++                        || ('identityPubKeyHash' in resource.data
++                            && request.resource.data.identityPubKeyHash
++                               == resource.data.identityPubKeyHash))
+                     && request.resource.data.keys().hasOnly(['uid', 'identityPubKeyHash']);
+       allow delete: if false;
+     }
+@@ -662,6 +688,9 @@ service cloud.firestore {
+       // eligibility gate exists to keep unanswerable.
+       allow create: if request.auth != null && request.auth.uid == accountId
+                     && request.resource.data.locked == true
++                    && request.resource.data.keys().hasOnly(['locked', 'lockedAt'])
++                    && (!('lockedAt' in request.resource.data)
++                        || request.resource.data.lockedAt is timestamp)
+                     && exists(/databases/$(database)/documents/duressEligibility/$(accountId))
+                     && get(/databases/$(database)/documents/duressEligibility/$(accountId)).data.eligible == true;
+ 
+@@ -716,6 +745,7 @@ service cloud.firestore {
+     // on server-side/quota controls (rules alone cannot rate-limit document count).
+     match /backup_logs/{logId} {
+       allow create: if request.auth != null
++                    && accountNotLocked(request.auth.uid)
+                     && request.resource.data.uid == request.auth.uid
+                     && request.resource.data.keys().hasOnly(['uid', 'event', 'ts', 'count', 'error'])
+                     && request.resource.data.event is string
+diff --git a/gradlew.bat b/gradlew.bat
+index e69de29..42e09cb 100644
+--- a/gradlew.bat
++++ b/gradlew.bat
+@@ -0,0 +1,30 @@
++@rem Gradle startup script for Windows
++@if "%DEBUG%"=="" @echo off
++@rem Set local scope for the variables with windows NT shell
++if "%OS%"=="Windows_NT" setlocal
++set DIRNAME=%~dp0
++if "%DIRNAME%"=="" set DIRNAME=.
++set APP_BASE_NAME=%~n0
++set APP_HOME=%DIRNAME%
++set DEFAULT_JVM_OPTS="-Xmx64m" "-Xms64m"
++if defined JAVA_HOME goto findJavaFromJavaHome
++set JAVA_EXE=java.exe
++%JAVA_EXE% -version >NUL 2>&1
++if %ERRORLEVEL% equ 0 goto execute
++echo ERROR: JAVA_HOME is not set and no 'java' command could be found in your PATH.
++goto fail
++:findJavaFromJavaHome
++set JAVA_HOME=%JAVA_HOME:"=%
++set JAVA_EXE=%JAVA_HOME%/bin/java.exe
++if exist "%JAVA_EXE%" goto execute
++echo ERROR: JAVA_HOME is set to an invalid directory: %JAVA_HOME%
++goto fail
++:execute
++set CLASSPATH=%APP_HOME%\gradle\wrapper\gradle-wrapper.jar
++"%JAVA_EXE%" %DEFAULT_JVM_OPTS% %JAVA_OPTS% %GRADLE_OPTS% "-Dorg.gradle.appname=%APP_BASE_NAME%" -classpath "%CLASSPATH%" org.gradle.wrapper.GradleWrapperMain %*
++:end
++if %ERRORLEVEL% equ 0 goto mainEnd
++:fail
++exit /b 1
++:mainEnd
++if "%OS%"=="Windows_NT" endlocal
+diff --git a/local.properties.template b/local.properties.template
+index e0f2d22..fd6118b 100644
+--- a/local.properties.template
++++ b/local.properties.template
+@@ -5,20 +5,15 @@
+ 
+ sdk.dir=/home/runner/android-sdk
+ 
+-# ── Backblaze B2 ─────────────────────────────────────────────────────────────
+-b2.key.id=
+-b2.application.key=
+-b2.bucket=yyush-duoshield
++# ── Backblaze B2 (non-secret metadata only — never put B2 keys in the APK) ──
++b2.bucket=duoshield-cold
+ b2.region=eu-central-003
+ 
+ # ── Cloudflare Worker (tiered storage: R2 hot → B2 cold) ─────────────────────
+ # Deploy the Worker in the /worker directory (see worker/README.md), then paste
+-# the Workers.dev URL here.  When set, ALL media uploads/downloads/deletes go
+-# through the Worker — no B2 credentials are needed on the device.
+-# Leave blank to fall back to the existing push-server presign path.
++# the Workers.dev URL here. Media access uses short-lived per-object capability
++# tokens minted by the push server — never place WORKER_SECRET in local.properties.
+ worker.url=https://duoshield-storage.kumarclaude4.workers.dev
+-# Shared auth token — must match the WORKER_SECRET set via `wrangler secret put WORKER_SECRET`
+-worker.secret=
+ 
+ # ── Push relay server ─────────────────────────────────────────────────────────
+ push.server.url=https://duofat.onrender.com
+diff --git a/scripts/setup-android-sdk.sh b/scripts/setup-android-sdk.sh
+index 7cfe2f3..360b299 100644
+--- a/scripts/setup-android-sdk.sh
++++ b/scripts/setup-android-sdk.sh
+@@ -10,7 +10,10 @@ CMDLINE_TOOLS_URL="https://dl.google.com/android/repository/commandlinetools-lin
+ 
+ if [ -d "$SDK_DIR/platforms/android-34" ]; then
+   echo "Android SDK already installed at $SDK_DIR — nothing to do."
+-  # Always keep local.properties up-to-date
++  # Always keep local.properties up-to-date and clear stale legacy bucket default
++  if [ -f local.properties ]; then
++    sed -i "/^b2\.bucket=yyush-duoshield$/d" local.properties
++  fi
+   grep -q "^sdk.dir=" local.properties 2>/dev/null || echo "sdk.dir=$SDK_DIR" >> local.properties
+   exit 0
+ fi
+@@ -22,7 +25,7 @@ echo "==> Extracting..."
+ mkdir -p "$SDK_DIR/cmdline-tools"
+ unzip -q /tmp/cmdline-tools.zip -d /tmp/cmdline-tools-extract
+ mv /tmp/cmdline-tools-extract/cmdline-tools "$SDK_DIR/cmdline-tools/latest"
+-rm -f /tmp/cmdline-tools.zip
++rm -rf /tmp/cmdline-tools.zip /tmp/cmdline-tools-extract
+ 
+ export ANDROID_HOME=$SDK_DIR
+ export PATH=$SDK_DIR/cmdline-tools/latest/bin:$PATH
+@@ -36,12 +39,10 @@ sdkmanager "platform-tools" "platforms;android-34" "build-tools;34.0.0"
+ echo "==> Updating local.properties..."
+ if [ -f local.properties ]; then
+   sed -i "s|^sdk.dir=.*|sdk.dir=$SDK_DIR|" local.properties
++  sed -i "/^b2\.bucket=yyush-duoshield$/d" local.properties
+ else
+   cat > local.properties << EOF
+ sdk.dir=$SDK_DIR
+-supabase.url=
+-supabase.anon_key=
+-push.server.url=https://2da12330-d71f-4797-bb75-6efaa5264ac1-00-2t43q8516h13b.pike.replit.dev
+ EOF
+ fi
+ 
+diff --git a/security-remediation/RELEASE_READINESS_2026-11-12.md b/security-remediation/RELEASE_READINESS_2026-11-12.md
+index 79f3d31..9fddda8 100644
+--- a/security-remediation/RELEASE_READINESS_2026-11-12.md
++++ b/security-remediation/RELEASE_READINESS_2026-11-12.md
+@@ -171,23 +171,3 @@ The three-attempt/15-minute behavior is unchanged. S06-H5 remains Partial pendin
+ independent residual review and later feature-complete device acceptance. Do not treat
+ the merged code change as final finding closure or production sign-off.
+ 
+-
+-## Current engineering PR — S06-H5 durable throttle (2026-11-13)
+-
+-[PR #299](https://github.com/kumarclaude4-hash/DuoFatass/pull/299) merged as `be7c0e7ee8eee1289da5fd4af9b84183998781b5`.
+-Its exact-head CI passed 10/10 and Security passed 3/3; post-merge main CI and Security
+-also passed 10/10 and 3/3. The helper rejects non-durable storage before candidate
+-inspection; the NONE-tier regression proves ephemeral storage cannot consume or grant
+-an attempt. This preserves the existing three-attempt policy. S06-H5 remains Partial
+-pending independent side-channel and later feature-complete device acceptance.
+-
+-
+-## PR #300 documentation merge — current main checkpoint (2026-11-14)
+-
+-PR #300 merged as `4c4a4a8d0055277eaf1f7b6ba601b507225f1428`. This merge only reconciles the repository handoff;
+-it does not change the latest application-code merge (PR #299) or any acceptance
+-decision. Exact-head CI [43469709473](https://github.com/kumarclaude4-hash/DuoFatass/actions/runs/43469709473)
+-passed 10/10 and Security [43469709660](https://github.com/kumarclaude4-hash/DuoFatass/actions/runs/43469709660)
+-passed 3/3. Post-merge main CI [43536557072](https://github.com/kumarclaude4-hash/DuoFatass/actions/runs/43536557072)
+-and Security [43536557050](https://github.com/kumarclaude4-hash/DuoFatass/actions/runs/43536557050)
+-were running at this checkpoint. Keep `FINAL_SIGNOFF.md` PENDING.
+diff --git a/server/index.js b/server/index.js
+index 59cf071..a4ed7f3 100644
+--- a/server/index.js
++++ b/server/index.js
+@@ -396,13 +396,30 @@ const waitlistIpHits = new Map();
+ const WAITLIST_POLL_WINDOW_MS = 15 * 60 * 1000;
+ const WAITLIST_POLL_MAX_HITS  = 60;
+ const waitlistPollHits = new Map();
+-
+-setInterval(() => {
+-  const cutoff = Date.now() - WAITLIST_IP_WINDOW_MS;
+-  for (const [ip, rec] of waitlistIpHits) {
+-    if (rec.windowStart < cutoff) waitlistIpHits.delete(ip);
++const LINK_PREVIEW_IMAGE_WINDOW_MS = 5 * 60 * 1000;
++const LINK_PREVIEW_IMAGE_MAX_HITS  = 120;
++const linkPreviewImageHits = new Map();
++const MAX_RATE_LIMIT_MAP_ENTRIES = 50_000;
++
++function pruneAndCapRateMap(map, windowMs, now) {
++  const cutoff = now - windowMs;
++  for (const [k, rec] of map) {
++    if (rec.windowStart < cutoff) map.delete(k);
+   }
+-}, 30 * 60 * 1000);
++  while (map.size >= MAX_RATE_LIMIT_MAP_ENTRIES) {
++    const oldest = map.keys().next().value;
++    if (oldest === undefined) break;
++    map.delete(oldest);
++  }
++}
++
++const waitlistCleanupTimer = setInterval(() => {
++  const now = Date.now();
++  pruneAndCapRateMap(waitlistIpHits, WAITLIST_IP_WINDOW_MS, now);
++  pruneAndCapRateMap(waitlistPollHits, WAITLIST_POLL_WINDOW_MS, now);
++  pruneAndCapRateMap(linkPreviewImageHits, LINK_PREVIEW_IMAGE_WINDOW_MS, now);
++}, 15 * 60 * 1000);
++if (typeof waitlistCleanupTimer.unref === "function") waitlistCleanupTimer.unref();
+ 
+ // S04-M1: key by pure.normalizeIpForRateLimit(ip), not the raw ip, so every
+ // address within an attacker's own delegated IPv6 /64 shares one bucket
+@@ -426,6 +443,9 @@ function checkWaitlistPollRateLimit(ip) {
+   const now = Date.now();
+   const rec = waitlistPollHits.get(key);
+   if (!rec || now - rec.windowStart >= WAITLIST_POLL_WINDOW_MS) {
++    if (waitlistPollHits.size >= MAX_RATE_LIMIT_MAP_ENTRIES && !waitlistPollHits.has(key)) {
++      pruneAndCapRateMap(waitlistPollHits, WAITLIST_POLL_WINDOW_MS, now);
++    }
+     waitlistPollHits.set(key, { count: 1, windowStart: now });
+     return true;
+   }
+@@ -434,6 +454,22 @@ function checkWaitlistPollRateLimit(ip) {
+   return true;
+ }
+ 
++function checkLinkPreviewImageRateLimit(ip) {
++  const key = pure.normalizeIpForRateLimit(ip);
++  const now = Date.now();
++  const rec = linkPreviewImageHits.get(key);
++  if (!rec || now - rec.windowStart >= LINK_PREVIEW_IMAGE_WINDOW_MS) {
++    if (linkPreviewImageHits.size >= MAX_RATE_LIMIT_MAP_ENTRIES && !linkPreviewImageHits.has(key)) {
++      pruneAndCapRateMap(linkPreviewImageHits, LINK_PREVIEW_IMAGE_WINDOW_MS, now);
++    }
++    linkPreviewImageHits.set(key, { count: 1, windowStart: now });
++    return true;
++  }
++  if (rec.count >= LINK_PREVIEW_IMAGE_MAX_HITS) return false;
++  rec.count++;
++  return true;
++}
++
+ // ── Per-IP rate limit ────────────────────────���────────────────────────────────
+ // Max 5 /mintToken attempts per IP in any rolling 15-minute window.
+ // Render appends its own entry to X-Forwarded-For; we use the RIGHTMOST value
+@@ -1053,7 +1089,8 @@ async function requireAdminAuth(req, res) {
+     // Logged so an unexpected mass-401 (e.g. the in-memory session map was
+     // wiped by a restart between login and this call) is visible in Render
+     // logs instead of silently bouncing the browser back to the login gate.
+-    console.warn(`admin api: 401 ip=${ip} path=${req.url} hasCookie=${Boolean(getCookie(req, "duoshield_admin_session"))} reason=${sessionCheck.reason}`);
++    const safePath = String(req.url || "").split("?")[0].slice(0, 120);
++    console.warn(`admin api: 401 ip=${ipTag(ip)} path=${safePath} hasCookie=${Boolean(getCookie(req, "duoshield_admin_session"))} reason=${sessionCheck.reason}`);
+     auditAdminEvent("admin_api_unauthorized", req, {
+       path: String(req.url).slice(0, 200),
+       // Distinguishes "expired/wiped session" from "someone is guessing the
+@@ -1077,8 +1114,24 @@ async function requireAdminAuth(req, res) {
+ process.on("unhandledRejection", (reason) => {
+   console.error("Unhandled promise rejection:", reason instanceof Error ? reason.message : reason);
+ });
++let shuttingDown = false;
++function gracefulShutdown(signal, exitCode = 0) {
++  if (shuttingDown) return;
++  shuttingDown = true;
++  console.log(`Received ${signal}, shutting down gracefully...`);
++  const forceTimer = setTimeout(() => process.exit(exitCode), 10_000);
++  if (typeof forceTimer.unref === "function") forceTimer.unref();
++  if (typeof server !== "undefined" && server && typeof server.close === "function") {
++    server.close(() => process.exit(exitCode));
++  } else {
++    process.exit(exitCode);
++  }
++}
++process.on("SIGTERM", () => gracefulShutdown("SIGTERM", 0));
++process.on("SIGINT", () => gracefulShutdown("SIGINT", 0));
+ process.on("uncaughtException", (err) => {
+-  console.error("Uncaught exception:", err.message, "\n", err.stack);
++  console.error("Uncaught exception:", err && err.message ? err.message : err, "\n", err && err.stack ? err.stack : "");
++  gracefulShutdown("uncaughtException", 1);
+ });
+ 
+ // S04-M3: how many trusted proxy hops sit in front of this server and are
+@@ -1361,23 +1414,40 @@ async function fetchFollowingSafeRedirects(targetUrl, { headers, timeoutMs, maxR
+ // Prevents DoS via oversized request bodies. 64 KB is plenty for all valid
+ // JSON payloads; media goes to B2 directly via presigned URLs, never here.
+ const MAX_BODY_BYTES = 64 * 1024; // 64 KB
++const MAX_SEALED_RELAY_BODY_BYTES = 160 * 1024; // 160 KB (100 KB envelope + 32 KB thumb + JSON overhead)
++
++function maxBodyBytesForRequest(req) {
++  const path = req && typeof req.url === "string" ? req.url : "";
++  return (req && req.method === "POST" && path === "/sealed-relay")
++    ? MAX_SEALED_RELAY_BODY_BYTES
++    : MAX_BODY_BYTES;
++}
+ 
+-function readBody(req, res) {
++function readBody(req, res, limitBytes = maxBodyBytesForRequest(req)) {
+   return new Promise((resolve, reject) => {
+-    let body = "";
++    const chunks = [];
+     let bytes = 0;
++    let tooLarge = false;
+     req.on("data", (chunk) => {
+-      bytes += chunk.length;
+-      if (bytes > MAX_BODY_BYTES) {
+-        res.writeHead(413, { "Content-Type": "text/plain" });
+-        res.end("Request body too large");
++      if (tooLarge) return;
++      const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
++      bytes += buf.length;
++      if (bytes > limitBytes) {
++        tooLarge = true;
++        if (!res.headersSent) {
++          res.writeHead(413, { "Content-Type": "text/plain" });
++          res.end("Request body too large");
++        }
+         req.destroy();
+         reject(new Error("body_too_large"));
+         return;
+       }
+-      body += chunk;
++      chunks.push(buf);
++    });
++    req.on("end", () => {
++      if (tooLarge) return;
++      resolve(Buffer.concat(chunks, bytes).toString("utf8"));
+     });
+-    req.on("end", () => resolve(body));
+     req.on("error", reject);
+   });
+ }
+@@ -1400,32 +1470,52 @@ function readBody(req, res) {
+ // Calls onComplete(body) only when the body stayed within the limit;
+ // otherwise the 413 response is already sent and onComplete is not called.
+ function collectBody(req, res, onComplete) {
+-  let body = "";
++  const chunks = [];
+   // S02-L4/S04-L1: the cap was `body.length > MAX_BODY_BYTES`, i.e. the JS
+   // string's UTF-16 code-unit count, not the wire byte count. `chunk` arrives
+   // as a Buffer (no setEncoding() is ever called on `req`, deliberately — see
+-  // note below), and `body += chunk` coerces it via `chunk.toString("utf8")`.
++  // note below). Collect raw Buffer chunks and decode once on `end` so
++  // multi-byte UTF-8 sequences split across chunks are never corrupted.
+   // A 4-byte UTF-8 sequence (e.g. many emoji) decodes to 2 UTF-16 code units,
+   // so `body.length` undercounts true bytes by up to 2x — an attacker sending
+   // such bodies could push roughly double MAX_BODY_BYTES onto the heap before
+   // this check ever tripped. Track true byte length from the Buffer directly,
+   // matching the (already-correct) pattern in readBody() above.
++  const limitBytes = maxBodyBytesForRequest(req);
+   let bytes = 0;
+   let tooLarge = false;
+   req.on("data", (chunk) => {
+     if (tooLarge) return;
+-    bytes += chunk.length;
+-    body += chunk;
+-    if (bytes > MAX_BODY_BYTES) {
++    const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
++    bytes += buf.length;
++    if (bytes > limitBytes) {
+       tooLarge = true;
+-      res.writeHead(413, { "Content-Type": "text/plain" });
+-      res.end("Request body too large");
++      if (!res.headersSent) {
++        res.writeHead(413, { "Content-Type": "text/plain" });
++        res.end("Request body too large");
++      }
+       req.destroy();
++      return;
++    }
++    chunks.push(buf);
++  });
++  req.on("error", () => {
++    tooLarge = true;
++    if (!res.headersSent) {
++      res.writeHead(400, { "Content-Type": "text/plain" });
++      res.end("Bad request");
+     }
+   });
+   req.on("end", () => {
+     if (tooLarge) return;
+-    onComplete(body);
++    const body = Buffer.concat(chunks, bytes).toString("utf8");
++    Promise.resolve(onComplete(body)).catch((err) => {
++      console.error("collectBody handler error:", err && err.message ? err.message : err);
++      if (!res.headersSent) {
++        res.writeHead(500, { "Content-Type": "text/plain" });
++        res.end("Internal server error");
++      }
++    });
+   });
+ }
+ 
+@@ -1444,11 +1534,20 @@ function collectBody(req, res, onComplete) {
+ // read.
+ function requireAdminAuthThenBody(req, res, onBody) {
+   (async () => {
+-    if (!(await requireAdminAuth(req, res))) {
++    try {
++      if (!(await requireAdminAuth(req, res))) {
++        req.destroy();
++        return;
++      }
++      collectBody(req, res, onBody);
++    } catch (err) {
++      console.error("requireAdminAuthThenBody error:", err && err.message ? err.message : err);
++      if (!res.headersSent) {
++        res.writeHead(503, { "Content-Type": "text/plain" });
++        res.end("Admin authentication service unavailable");
++      }
+       req.destroy();
+-      return;
+     }
+-    collectBody(req, res, onBody);
+   })();
+ }
+ 
+@@ -2442,7 +2541,7 @@ const server = http.createServer((req, res) => {
+   // Reject oversized bodies before any routing (DoS guard).
+   // Content-Length may be absent (chunked), so also enforce via readBody().
+   const declaredLength = parseInt(req.headers["content-length"] || "0", 10);
+-  if (declaredLength > MAX_BODY_BYTES) {
++  if (declaredLength > maxBodyBytesForRequest(req)) {
+     res.writeHead(413, { "Content-Type": "text/plain" });
+     res.end("Request body too large");
+     return;
+@@ -3730,6 +3829,12 @@ const server = http.createServer((req, res) => {
+   if (req.method === "GET" && req.url.startsWith(`${imageProxy.PROXY_PATH}?`)) {
+     (async () => {
+       try {
++        const clientIp = getClientIp(req);
++        if (!checkLinkPreviewImageRateLimit(clientIp)) {
++          res.writeHead(429, { "Content-Type": "text/plain" });
++          res.end("Too many requests");
++          return;
++        }
+         const query = new URL(req.url, "http://localhost").searchParams;
+         const verdict = imageProxy.verifyImageUrl(query, LINK_PREVIEW_PROXY_SECRET);
+         if (!verdict.ok) {
+@@ -3944,7 +4049,7 @@ const server = http.createServer((req, res) => {
+               // internal-network URL — reject anything that isn't http(s):.
+               const rawImageUrl = ogI[1].trim();
+               try {
+-                const imageUrlParsed = new URL(rawImageUrl, targetUrl); // resolve relative URLs
++                const imageUrlParsed = new URL(rawImageUrl, finalUrl || targetUrl); // resolve relative URLs against final post-redirect URL
+                 // S04-H3: returning imageUrlParsed.href directly is what leaked
+                 // the RECIPIENT's IP and a covert read-receipt to the linked
+                 // host �� MessageAdapter.java hands preview.imageUrl straight to
+@@ -4338,7 +4443,7 @@ const server = http.createServer((req, res) => {
+         res.end();
+       };
+       if (await adminIpLocked(ip)) {
+-        console.warn(`admin login: locked out ip=${ip}`);
++        console.warn(`admin login: locked out ip=${ipTag(ip)}`);
+         // S05-H3: the login gate is the event an investigator cares about most,
+         // and until this call existed it was recorded ONLY in Render's rolling
+         // console. Every branch below writes durably for the same reason.
+@@ -4354,7 +4459,7 @@ const server = http.createServer((req, res) => {
+       }
+       if (!supplied || !safeTokenEqual(supplied, ADMIN_TOKEN)) {
+         await recordAdminAuthFailure(ip);
+-        console.warn(`admin login: invalid token ip=${ip} suppliedLen=${supplied.length}`);
++        console.warn(`admin login: invalid token ip=${ipTag(ip)} suppliedLen=${supplied.length}`);
+         // suppliedLength (not the token) distinguishes a fat-fingered operator
+         // from a scripted guesser walking a wordlist. The secret itself is never
+         // written to the audit log: a durable copy of a live credential would
+@@ -4400,7 +4505,7 @@ const server = http.createServer((req, res) => {
+         res.end("Admin session service unavailable; retry sign-in");
+         return;
+       }
+-      console.log(`admin login: success ip=${ip}`);
++      console.log(`admin login: success ip=${ipTag(ip)}`);
+       // Success is audited as deliberately as failure: "nobody failed" is not
+       // the same as "nobody got in", and only this row can answer the latter.
+       auditAdminEvent("admin_login_succeeded", req);
+diff --git a/server/lib/adminLockoutStore.js b/server/lib/adminLockoutStore.js
+index 4eec051..5348257 100644
+--- a/server/lib/adminLockoutStore.js
++++ b/server/lib/adminLockoutStore.js
+@@ -147,12 +147,22 @@ function createAdminLockoutStore({
+   // like the one below cannot itself be interleaved by another request's
+   // JS) — see module doc above for why this is an accepted, pre-existing
+   // degraded path, not a regression introduced by this fix.
++  const MAX_LOCAL_FAILS = 10_000;
+   const localFails = new Map(); // key -> { count, windowStart }
+ 
++  function pruneLocalFails(t) {
++    for (const [k, rec] of localFails) {
++      if (t - rec.windowStart >= windowMs) localFails.delete(k);
++    }
++  }
++
+   function localIsLocked(key) {
+     const rec = localFails.get(key);
+     if (!rec) return false;
+-    if (now() - rec.windowStart >= windowMs) return false;
++    if (now() - rec.windowStart >= windowMs) {
++      localFails.delete(key);
++      return false;
++    }
+     return rec.count >= maxFails;
+   }
+ 
+@@ -160,6 +170,15 @@ function createAdminLockoutStore({
+     const t = now();
+     const rec = localFails.get(key);
+     if (!rec || t - rec.windowStart >= windowMs) {
++      if (localFails.size >= MAX_LOCAL_FAILS && !localFails.has(key)) {
++        pruneLocalFails(t);
++        while (localFails.size >= MAX_LOCAL_FAILS) {
++          const oldestKey = localFails.keys().next().value;
++          if (oldestKey === undefined) break;
++          localFails.delete(oldestKey);
++        }
++      }
++      localFails.delete(key);
+       localFails.set(key, { count: 1, windowStart: t });
+     } else {
+       rec.count += 1;
+diff --git a/server/lib/adminSessionStore.js b/server/lib/adminSessionStore.js
+index adfb537..a442dbc 100644
+--- a/server/lib/adminSessionStore.js
++++ b/server/lib/adminSessionStore.js
+@@ -287,6 +287,13 @@ function createAdminSessionStore({
+   async function sweep(maxDocs = 200) {
+     const limit = Number.isSafeInteger(maxDocs) ? Math.max(1, Math.min(maxDocs, 500)) : 200;
+     const snapshot = await sessions.where("purgeAt", "<=", new Date(now())).limit(limit).get();
++    if (!snapshot.docs.length) return 0;
++    if (typeof firestore.batch === "function") {
++      const batch = firestore.batch();
++      for (const doc of snapshot.docs) batch.delete(doc.ref);
++      await batch.commit();
++      return snapshot.docs.length;
++    }
+     let removed = 0;
+     for (const doc of snapshot.docs) {
+       await doc.ref.delete();
+diff --git a/server/lib/challengeStore.js b/server/lib/challengeStore.js
+index 439a7a1..a5401e4 100644
+--- a/server/lib/challengeStore.js
++++ b/server/lib/challengeStore.js
+@@ -25,18 +25,35 @@ const NONCE_TTL_MS = 5 * 60 * 1000; // 5 minutes — generous enough for a mobil
+                                      // client to sign and round-trip, short enough
+                                      // to bound replay risk if a nonce ever leaked.
+ const NONCE_BYTES = 32;
++const DEFAULT_MAX_ENTRIES = 50_000;
+ 
+-function createChallengeStore({ ttlMs = NONCE_TTL_MS, now = Date.now } = {}) {
++function createChallengeStore({ ttlMs = NONCE_TTL_MS, now = Date.now, maxEntries = DEFAULT_MAX_ENTRIES } = {}) {
+   // userId -> { nonceHex, expiresAt }
+   const store = new Map();
+ 
++  function pruneExpired(t) {
++    for (const [k, entry] of store) {
++      if (entry.expiresAt <= t) store.delete(k);
++    }
++  }
++
+   return {
+     // Issues a fresh nonce for userId, replacing any prior unconsumed nonce for
+     // the same userId (only the most recent challenge is ever valid — prevents a
+     // client from accumulating multiple valid nonces to spend later).
+     issue(userId) {
++      const t = now();
++      if (store.size >= maxEntries && !store.has(userId)) {
++        pruneExpired(t);
++        while (store.size >= maxEntries) {
++          const oldestKey = store.keys().next().value;
++          if (oldestKey === undefined) break;
++          store.delete(oldestKey);
++        }
++      }
+       const nonceHex = crypto.randomBytes(NONCE_BYTES).toString("hex");
+-      store.set(userId, { nonceHex, expiresAt: now() + ttlMs });
++      store.delete(userId); // refresh insertion order
++      store.set(userId, { nonceHex, expiresAt: t + ttlMs });
+       return nonceHex;
+     },
+ 
+diff --git a/server/lib/challengeStore.test.js b/server/lib/challengeStore.test.js
+index 2b17b75..4bf18ca 100644
+--- a/server/lib/challengeStore.test.js
++++ b/server/lib/challengeStore.test.js
+@@ -85,3 +85,17 @@ test("two different userIds get independent nonces", () => {
+   assert.equal(store.consume("user-a", nonceA), true);
+   assert.equal(store.consume("user-b", nonceB), true);
+ });
++
++test('challengeStore evicts expired entries and enforces maxEntries cap', () => {
++  let t = 1_000_000;
++  const store = createChallengeStore({ ttlMs: 1000, now: () => t, maxEntries: 3 });
++  store.issue('u1');
++  store.issue('u2');
++  store.issue('u3');
++  assert.equal(store._size(), 3);
++  store.issue('u4');
++  assert.equal(store._size(), 3);
++  t += 2000;
++  store.issue('u5');
++  assert.equal(store._size(), 1);
++});
+diff --git a/server/lib/pure.js b/server/lib/pure.js
+index cfe2c4b..dff2845 100644
+--- a/server/lib/pure.js
++++ b/server/lib/pure.js
+@@ -96,7 +96,13 @@ function getCookie(reqOrHeader, name) {
+     const separator = part.indexOf("=");
+     if (separator < 0) continue;
+     const key = part.slice(0, separator).trim();
+-    if (key === name) return decodeURIComponent(part.slice(separator + 1).trim());
++    if (key === name) {
++      try {
++        return decodeURIComponent(part.slice(separator + 1).trim());
++      } catch {
++        return "";
++      }
++    }
+   }
+   return "";
+ }
+@@ -350,7 +356,12 @@ function normalizeIpForRateLimit(ip) {
+     if (groups.length !== 8) return ip; // malformed — not a full address
+   }
+ 
+-  return groups.slice(0, 4).join(":");
++  const prefix = groups.slice(0, 4);
++  for (let i = 0; i < 4; i++) {
++    if (!/^[0-9a-fA-F]{1,4}$/.test(prefix[i])) return ip;
++    prefix[i] = parseInt(prefix[i], 16).toString(16);
++  }
++  return prefix.join(":");
+ }
+ 
+ // ── Backblaze B2 SigV4 presign helpers removed (S03-L3 / S04-I2) ──────────────
+diff --git a/server/lib/pure.test.js b/server/lib/pure.test.js
+index 9eccb6f..2e3c326 100644
+--- a/server/lib/pure.test.js
++++ b/server/lib/pure.test.js
+@@ -707,3 +707,14 @@ test("decideRotationAcknowledgement: success response reproduces the endpoint's
+   assert.equal("reason" in d, true);
+   assert.equal(d.reason, undefined);
+ });
++
++test('getCookie returns empty string on malformed percent-encoding instead of throwing URIError', () => {
++  assert.equal(pure.getCookie('duoshield_admin_session=%E0%A4%A', 'duoshield_admin_session'), '');
++});
++
++test('normalizeIpForRateLimit canonicalizes IPv6 uppercase and leading zeros in /64 prefix', () => {
++  const a = pure.normalizeIpForRateLimit('2001:0DB8:0001:0002::1');
++  const b = pure.normalizeIpForRateLimit('2001:db8:1:2::9999');
++  assert.equal(a, '2001:db8:1:2');
++  assert.equal(a, b);
++});
+diff --git a/worker/src/index.js b/worker/src/index.js
+index 758ae9e..306dea7 100644
+--- a/worker/src/index.js
++++ b/worker/src/index.js
+@@ -264,18 +264,11 @@ async function isStatsAuthorized(request, env) {
+   // recover the secret byte-by-byte. JS string === short-circuits on the first
+   // differing character, leaking secret length and content via response time.
+   const enc = new TextEncoder();
+-  const a = enc.encode(supplied);
+-  const b = enc.encode(expected);
+-  // Lengths must be equal first; if they differ we still do a dummy comparison
+-  // on identically-sized buffers to avoid leaking the expected length.
+-  if (a.byteLength !== b.byteLength) {
+-    // Compare against itself so the timing is the same regardless of the
+-    // supplied length — no short-circuit possible.
+-    await crypto.subtle.digest('SHA-256', a); // consume time
+-    return false;
+-  }
+-  const match = await crypto.subtle.timingSafeEqual(a, b);
+-  return match;
++  const [ha, hb] = await Promise.all([
++    crypto.subtle.digest('SHA-256', enc.encode(supplied)),
++    crypto.subtle.digest('SHA-256', enc.encode(expected)),
++  ]);
++  return crypto.subtle.timingSafeEqual(ha, hb);
+ }
+ 
+ // ─── /adminLockout authentication ───────────────────────────────────────────
+@@ -297,13 +290,11 @@ async function isAdminLockoutAuthorized(request, env) {
+   const supplied = request.headers.get('Authorization') ?? '';
+   const expected = `Bearer ${env.ADMIN_LOCKOUT_SECRET}`;
+   const enc = new TextEncoder();
+-  const a = enc.encode(supplied);
+-  const b = enc.encode(expected);
+-  if (a.byteLength !== b.byteLength) {
+-    await crypto.subtle.digest('SHA-256', a); // consume time, no short-circuit on length
+-    return false;
+-  }
+-  return crypto.subtle.timingSafeEqual(a, b);
++  const [ha, hb] = await Promise.all([
++    crypto.subtle.digest('SHA-256', enc.encode(supplied)),
++    crypto.subtle.digest('SHA-256', enc.encode(expected)),
++  ]);
++  return crypto.subtle.timingSafeEqual(ha, hb);
+ }
+ 
+ // ─── Scoped capability tokens (SEC-A01) ───────────────────────────────────────
+@@ -390,8 +381,11 @@ async function verifyMediaToken(request, env, key) {
+     return { ok: false, status: 403, error: 'Token not valid for this operation' };
+   }
+ 
+-  const expiresAt = safeInt(expRaw, 0);
+-  if (expiresAt <= 0 || Date.now() > expiresAt) {
++  if (!/^\d+$/.test(expRaw)) {
++    return { ok: false, status: 401, error: 'Malformed capability token' };
++  }
++  const expiresAt = Number(expRaw);
++  if (!Number.isSafeInteger(expiresAt) || expiresAt <= 0 || Date.now() > expiresAt) {
+     return { ok: false, status: 401, error: 'Capability token expired' };
+   }
+ 
+@@ -734,7 +728,7 @@ export default {
+       if (!await isStatsAuthorized(request, env)) {
+         return new Response(JSON.stringify({ error: 'Unauthorized' }), {
+           status:  401,
+-          headers: { 'Content-Type': 'application/json', ...cors },
++          headers: { 'Content-Type': 'application/json', ...cors, ...SECURITY_HEADERS },
+         });
+       }
+       const [r2Raw, b2Raw, reqRaw] = await Promise.all([
+@@ -820,7 +814,7 @@ export default {
+       const text = await doResponse.text();
+       return new Response(text, {
+         status: doResponse.status,
+-        headers: { 'Content-Type': 'application/json', ...cors },
++        headers: { 'Content-Type': 'application/json', ...cors, ...SECURITY_HEADERS },
+       });
+     }
+ 
+@@ -997,7 +991,18 @@ export default {
+ 
+       // Post-upload size guard: catches missing or lying Content-Length headers.
+       if (actualBytes > maxFileSize(env)) {
+-        await env.HOT_BUCKET.delete(key).catch(() => {});
++        let deleted = false;
++        try {
++          await env.HOT_BUCKET.delete(key);
++          deleted = true;
++        } catch (err) {
++          console.error('R2 rollback delete failed after 413:', err?.message || 'unknown error');
++        }
++        const delta = deleted ? -oldSize : (actualBytes - oldSize);
++        if (delta !== 0) {
++          ctx.waitUntil(adjustR2(env, delta));
++          ctx.waitUntil(adjustUserBytes(env, cap.holder, delta));
++        }
+         return respond({
+           error: `Upload rejected — actual size (${actualBytes} B) exceeds the ${maxFileSize(env) / 1_048_576} MB limit`,
+         }, 413);
+@@ -1019,7 +1024,18 @@ export default {
+       const r2AfterUpload = (await getR2Bytes(env)) - oldSize + actualBytes;
+       const userAfterUpload = (await getUserBytes(env, cap.holder)) - oldSize + actualBytes;
+       if (r2AfterUpload > MAX_R2_BYTES || userAfterUpload > maxUserBytes(env)) {
+-        await env.HOT_BUCKET.delete(key).catch(() => {});
++        let deleted = false;
++        try {
++          await env.HOT_BUCKET.delete(key);
++          deleted = true;
++        } catch (err) {
++          console.error('R2 rollback delete failed after 507:', err?.message || 'unknown error');
++        }
++        const delta = deleted ? -oldSize : (actualBytes - oldSize);
++        if (delta !== 0) {
++          ctx.waitUntil(adjustR2(env, delta));
++          ctx.waitUntil(adjustUserBytes(env, cap.holder, delta));
++        }
+         return respond({
+           error: 'Upload rejected — actual size exceeds the available storage quota (Content-Length was missing or understated).',
+           bytes: actualBytes,
+@@ -1228,7 +1244,12 @@ export default {
+ 
+         // File is in R2 — delete it and adjust the R2 counter.
+         const r2Size = r2Head.size ?? 0;
+-        await env.HOT_BUCKET.delete(key).catch(() => {});
++        try {
++          await env.HOT_BUCKET.delete(key);
++        } catch (err) {
++          console.error('R2 delete failed:', err?.message || 'unknown error');
++          return respond({ error: 'R2 delete failed' }, 502);
++        }
+         if (r2Size > 0) ctx.waitUntil(adjustR2(env, -r2Size));
+         // S03-H3: credit the per-user quota back to whichever holder
+         // uploaded the object (recorded at PUT time) — now guaranteed by the
