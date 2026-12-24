@@ -92,6 +92,7 @@ public class LockScreenActivity extends AppCompatActivity {
 
         // If no account PIN, device PIN, or persisted offline account PIN is set, skip lock
         if (!PinManager.hasAnyStoredPin(this)) {
+            BaseActivity.lockScreenActive = false;
             AppLockManager.onAppForegrounded(this);
             finish();
             return;
@@ -365,5 +366,14 @@ public class LockScreenActivity extends AppCompatActivity {
         if (backToCall && com.duoshield.app.call.CallSession.isLive()) {
             com.duoshield.app.call.CallSession.returnToCall(this);
         }
+    }
+
+    @Override
+    protected void onDestroy() {
+        if (pinBuffer != null) clearPinBuffer();
+        if (isFinishing()) {
+            BaseActivity.lockScreenActive = false;
+        }
+        super.onDestroy();
     }
 }

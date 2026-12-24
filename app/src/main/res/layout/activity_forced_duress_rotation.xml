@@ -71,6 +71,7 @@
 
             <EditText
                 android:id="@+id/etNewCode"
+                android:saveEnabled="false"
                 android:layout_width="match_parent"
                 android:layout_height="52dp"
                 android:hint="New code (4–6 digits)"
@@ -85,6 +86,7 @@
 
             <EditText
                 android:id="@+id/etConfirmCode"
+                android:saveEnabled="false"
                 android:layout_width="match_parent"
                 android:layout_height="52dp"
                 android:hint="Confirm code"

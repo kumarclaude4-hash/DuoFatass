@@ -622,7 +622,7 @@ public class DuressManager {
             //    writes to a locked account, so this order is no longer optional).
             //    Hard deadline: 10 seconds. If the sync doesn't finish in time,
             //    BackupManager aborts automatically and we proceed to the wipe.
-            BackupManager.syncIncrementalSync(context);
+            BackupManager.syncIncrementalSync(appCtx);
 
             // 3. Synchronous account-lock write — now that the panic sync has had its
             //    chance to run against an unlocked account. A 5-second cap keeps the
@@ -729,9 +729,11 @@ public class DuressManager {
             //
             //     DURESS mode additionally destroys the contact backup, so the
             //     "Restore Contacts" path cannot rebuild the social graph afterwards.
+            boolean localDataErased = false;
             try {
                 com.duoshield.app.util.WipeHelper.eraseLocalData(
                         appCtx, com.duoshield.app.util.WipeHelper.WipeMode.DURESS);
+                localDataErased = true;
             } catch (Exception e) {
                 android.util.Log.e("DuressManager", "eraseLocalData failed during duress wipe" + " (" + com.duoshield.app.util.LogRedact.error(e) + ")");
             }
@@ -741,7 +743,9 @@ public class DuressManager {
             // eraseLocalData threw, the marker deliberately stays set so the next
             // launch's resumeInterruptedResetIfNeeded() retries the wipe to completion
             // instead of the app silently starting up half-wiped.
-            clearResetMarkers(appCtx);
+            if (localDataErased) {
+                clearResetMarkers(appCtx);
+            }
           } finally {
             DURESS_TRIGGER_IN_PROGRESS.set(false);
           }

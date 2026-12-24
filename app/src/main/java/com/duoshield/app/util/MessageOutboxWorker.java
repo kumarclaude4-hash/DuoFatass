@@ -67,10 +67,14 @@ public final class MessageOutboxWorker extends Worker {
             FirebaseFirestore firestore = FirebaseFirestore.getInstance();
             String activeUid = FirebaseAuth.getInstance().getCurrentUser() != null
                     ? FirebaseAuth.getInstance().getCurrentUser().getUid() : null;
+            if (activeUid == null) {
+                // Cold background wake before FirebaseAuth restores session — retry instead of deleting queued messages.
+                return Result.retry();
+            }
             boolean retry = false;
             for (OutboxMessage item : pending) {
                 // Never send an envelope created by a previous account on this device.
-                if (activeUid == null || !activeUid.equals(item.senderUid)) {
+                if (!activeUid.equals(item.senderUid)) {
                     database.outboxDao().delete(item.id);
                     continue;
                 }
@@ -153,15 +157,12 @@ public final class MessageOutboxWorker extends Worker {
                     int attempts = item.attemptCount + 1;
                     long delay = Math.min(TimeUnit.HOURS.toMillis(6),
                             TimeUnit.SECONDS.toMillis(15L << Math.min(attempts, 8)));
+                    String errMsg = attempts >= MAX_ATTEMPTS
+                            ? "Retry limit reached: " + safeMessage(error)
+                            : safeMessage(error);
                     database.outboxDao().recordFailure(item.id, attempts,
-                            System.currentTimeMillis() + delay, safeMessage(error));
+                            System.currentTimeMillis() + delay, errMsg);
                     Log.w(TAG, "Retry failed for message " + com.duoshield.app.util.LogRedact.metadata(item.id) + " (attempt " + attempts + ")");
-                    if (attempts >= MAX_ATTEMPTS) {
-                        // Keep the row for manual recovery/diagnostics, but do not hot-loop.
-                        database.outboxDao().recordFailure(item.id, attempts,
-                                System.currentTimeMillis() + TimeUnit.HOURS.toMillis(6),
-                                "Retry limit reached: " + safeMessage(error));
-                    }
                 }
             }
             return retry ? Result.retry() : Result.success();

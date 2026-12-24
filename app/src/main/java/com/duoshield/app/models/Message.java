@@ -38,9 +38,9 @@ public class Message {
      * Optional caption for photo/video messages — shown below the media in the bubble.
      * Empty string means no caption.
      */
-    @ColumnInfo(name = "caption", defaultValue = "")  public String caption;
-    public String getCaption()     { return caption != null ? caption : ""; }
-    public void   setCaption(String v) { caption = v; }
+    @NonNull @ColumnInfo(name = "caption", defaultValue = "")  public String caption = "";
+    @NonNull public String getCaption()     { return caption != null ? caption : ""; }
+    public void   setCaption(String v) { caption = v != null ? v : ""; }
 
     /**
      * JSON array of media items for multi-photo/video messages, e.g.:
