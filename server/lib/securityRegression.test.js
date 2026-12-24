@@ -98,3 +98,37 @@ test("firestore.rules enforces hardened authorization and duress invariants", ()
   assert.ok(rules.includes("affectedKeys().hasOnly(['lastActivity'])"),
     "non-creator group updates must be restricted to lastActivity");
 });
+
+test("server/index.js initializes adminSecret before MEDIA_TOKEN_SECRET and guards admin CSRF, /sealed-relay, and Cache-Control", () => {
+  const fs = require("fs");
+  const path = require("path");
+  const src = fs.readFileSync(path.join(__dirname, "..", "index.js"), "utf8");
+
+  const adminSecretAt = src.indexOf('const adminSecret = require("./lib/adminSecret")');
+  const mediaSecretAt = src.indexOf("const MEDIA_TOKEN_SECRET =");
+  assert.ok(adminSecretAt !== -1 && mediaSecretAt !== -1, "Both declarations must exist");
+  assert.ok(adminSecretAt < mediaSecretAt, "adminSecret must be declared before MEDIA_TOKEN_SECRET to avoid TDZ ReferenceError");
+
+  for (const route of ['requestPath === "/admin/login"', 'requestPath === "/admin/logout"']) {
+    const start = src.indexOf(route);
+    assert.ok(start !== -1, `Route not found: ${route}`);
+    const slice = src.slice(start, start + 600);
+    assert.ok(slice.includes("isCrossSiteAdminPost("), `Expected CSRF guard in ${route}`);
+  }
+
+  const relayStart = src.indexOf('req.url === "/sealed-relay"');
+  assert.ok(relayStart !== -1);
+  const relaySlice = src.slice(relayStart, relayStart + 4500);
+  assert.ok(relaySlice.includes(".create("), "/sealed-relay must use atomic .create() to prevent overwriting existing messages");
+  assert.ok(relaySlice.includes("isAllowedMediaKey("), "/sealed-relay must validate mediaPath with isAllowedMediaKey");
+
+  for (const route of ['req.url === "/mediaToken"', 'req.url === "/turnCredentials"']) {
+    const start = src.indexOf(route);
+    assert.ok(start !== -1, `Route not found: ${route}`);
+    const slice = src.slice(start, start + 9000);
+    assert.ok(slice.includes('"Cache-Control": "no-store"'), `Expected Cache-Control: no-store in ${route}`);
+  }
+
+  const rules = fs.readFileSync(path.join(__dirname, "..", "..", "firestore.rules"), "utf8");
+  assert.ok(rules.includes("match /{document=**}"), "firestore.rules must include explicit catch-all deny");
+});

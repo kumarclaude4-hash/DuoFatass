@@ -369,3 +369,41 @@ test('R2 monthly budget: malformed month and non-positive reservations are rejec
   const zeroAmount = await stub.fetch(r2BudgetRequest({ amount: 0 }));
   assert.equal(zeroAmount.status, 400);
 });
+
+test('admin lockout clamps excessive windowMs to 24h and falls back on non-integer values', async () => {
+  const storage = makeFakeStorage(0);
+  const stub = makeDO(storage, () => 1_000_000);
+  const hugeRes = await stub.fetch(new Request('https://lockout.internal/lockout', {
+    method: 'POST',
+    body: JSON.stringify({ action: 'record', windowMs: 48 * 60 * 60 * 1000, maxFails: 5 }),
+  }));
+  assert.equal(hugeRes.status, 200);
+  assert.equal(storage.map.get('record').windowMs, 24 * 60 * 60 * 1000);
+
+  const storage2 = makeFakeStorage(0);
+  const stub2 = makeDO(storage2, () => 1_000_000);
+  const floatRes = await stub2.fetch(new Request('https://lockout.internal/lockout', {
+    method: 'POST',
+    body: JSON.stringify({ action: 'record', windowMs: 60_000.5, maxFails: 5.5 }),
+  }));
+  assert.equal(floatRes.status, 200);
+  assert.equal(storage2.map.get('record').windowMs, 15 * 60 * 1000);
+});
+
+test('admin lockout status honors stored windowMs when checking expiry', async () => {
+  let now = 1_000_000;
+  const stub = makeDO(makeFakeStorage(0), () => now);
+  for (let i = 0; i < 3; i++) {
+    await stub.fetch(new Request('https://lockout.internal/lockout', {
+      method: 'POST',
+      body: JSON.stringify({ action: 'record', key: 'ip:9.9.9.9', windowMs: 60_000, maxFails: 3 }),
+    }));
+  }
+  // Advance 30s (still within stored 60s window) and query status with a shorter 10s windowMs.
+  now += 30_000;
+  const status = await bodyOf(await stub.fetch(new Request('https://lockout.internal/lockout', {
+    method: 'POST',
+    body: JSON.stringify({ action: 'status', key: 'ip:9.9.9.9', windowMs: 10_000, maxFails: 3 }),
+  })));
+  assert.equal(status.locked, true, 'must remain locked until stored windowMs elapses');
+});
