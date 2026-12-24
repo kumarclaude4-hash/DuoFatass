@@ -74,7 +74,11 @@ public final class BackupCryptoHelper {
      */
     public static byte[] deriveBackupKey(String mnemonic) throws Exception {
         byte[] seed = SeedPhraseHelper.mnemonicToSeed(mnemonic.trim());
-        return SeedPhraseHelper.hkdfSha256(seed, HKDF_INFO.getBytes(StandardCharsets.UTF_8), 32);
+        try {
+            return SeedPhraseHelper.hkdfSha256(seed, HKDF_INFO.getBytes(StandardCharsets.UTF_8), 32);
+        } finally {
+            java.util.Arrays.fill(seed, (byte) 0);
+        }
     }
 
     /**
@@ -82,8 +86,9 @@ public final class BackupCryptoHelper {
      * Call this at account creation and at restore time.
      */
     public static void storeKey(Context ctx, String mnemonic) {
+        byte[] key = null;
         try {
-            byte[] key = deriveBackupKey(mnemonic);
+            key = deriveBackupKey(mnemonic);
             boolean stored = SecurePrefs.get(ctx).edit()
                     .putString(PREF_KEY, Base64.encodeToString(key, Base64.NO_WRAP))
                     .commit();
@@ -93,6 +98,8 @@ public final class BackupCryptoHelper {
         } catch (Exception e) {
             Log.e(TAG, "storeKey: derivation failed" + " (" + com.duoshield.app.util.LogRedact.error(e) + ")");
             throw new IllegalStateException("Unable to prepare encrypted backup restore", e);
+        } finally {
+            if (key != null) java.util.Arrays.fill(key, (byte) 0);
         }
     }
 
@@ -172,10 +179,15 @@ public final class BackupCryptoHelper {
      * @return lowercase hex string of the HMAC-SHA256 tag
      */
     public static String computeHmac(byte[] backupKey, String plaintext) throws Exception {
-        Mac mac = Mac.getInstance("HmacSHA256");
-        mac.init(new SecretKeySpec(deriveHmacKey(backupKey), "HmacSHA256"));
-        byte[] tag = mac.doFinal(plaintext.getBytes(StandardCharsets.UTF_8));
-        return toHex(tag);
+        byte[] hmacKey = deriveHmacKey(backupKey);
+        try {
+            Mac mac = Mac.getInstance("HmacSHA256");
+            mac.init(new SecretKeySpec(hmacKey, "HmacSHA256"));
+            byte[] tag = mac.doFinal(plaintext.getBytes(StandardCharsets.UTF_8));
+            return toHex(tag);
+        } finally {
+            java.util.Arrays.fill(hmacKey, (byte) 0);
+        }
     }
 
     /**

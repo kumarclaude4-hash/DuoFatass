@@ -404,17 +404,21 @@ public final class SeedPhraseHelper {
      */
     public static String generateMnemonic() throws Exception {
         byte[] entropy = new byte[16]; // 128 bits
-        new SecureRandom().nextBytes(entropy);
-
-        byte[] hash = sha256(entropy);
-
-        // Build the 132-bit combined array.
-        // combined[0..15] = entropy bytes, combined[16] = high nibble of hash[0]
+        byte[] hash = null;
         byte[] combined = new byte[17];
-        System.arraycopy(entropy, 0, combined, 0, 16);
-        combined[16] = (byte) (hash[0] & 0xF0); // store 4 checksum bits in high nibble
-
-        return indicesToMnemonic(bitsToIndices(combined));
+        try {
+            new SecureRandom().nextBytes(entropy);
+            hash = sha256(entropy);
+            // Build the 132-bit combined array.
+            // combined[0..15] = entropy bytes, combined[16] = high nibble of hash[0]
+            System.arraycopy(entropy, 0, combined, 0, 16);
+            combined[16] = (byte) (hash[0] & 0xF0); // store 4 checksum bits in high nibble
+            return indicesToMnemonic(bitsToIndices(combined));
+        } finally {
+            java.util.Arrays.fill(entropy, (byte) 0);
+            if (hash != null) java.util.Arrays.fill(hash, (byte) 0);
+            java.util.Arrays.fill(combined, (byte) 0);
+        }
     }
 
     // ──────────────────────────────────────────────────────────────────────────

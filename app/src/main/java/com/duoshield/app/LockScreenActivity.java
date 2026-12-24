@@ -309,6 +309,7 @@ public class LockScreenActivity extends AppCompatActivity {
                 hideScanAnim();
 
                 if (correct) {
+                    clearPinBuffer();
                     PinManager.clearFailedAttempts(this);
                     unlock();
                 } else {
@@ -325,12 +326,19 @@ public class LockScreenActivity extends AppCompatActivity {
         pinDotsView.startAnimation(shake);
 
         // Clear the buffer
-        pinBuffer.setLength(0);
+        clearPinBuffer();
         pinDotsView.setFilledCount(0);
         updateConfirmKeyState();
 
         tvError.setText(getString(R.string.wrong_pin));
         tvError.setVisibility(View.VISIBLE);
+    }
+
+    private void clearPinBuffer() {
+        for (int i = 0; i < pinBuffer.length(); i++) {
+            pinBuffer.setCharAt(i, '\0');
+        }
+        pinBuffer.setLength(0);
     }
 
     private void setInputEnabled(boolean enabled) {

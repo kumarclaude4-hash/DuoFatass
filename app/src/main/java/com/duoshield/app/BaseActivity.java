@@ -118,6 +118,7 @@ public class BaseActivity extends AppCompatActivity {
                 com.duoshield.app.util.FcmUnregisterWorker
                         .enqueue(getApplicationContext());
             }
+            com.duoshield.app.security.SessionKeyHolder.lock();
             prefs.edit()
                  .putBoolean(KEY_EXPLICIT_SIGNOUT, true)
                  .putBoolean("signed_out_reason_inactivity", true)
@@ -126,7 +127,7 @@ public class BaseActivity extends AppCompatActivity {
                  .remove("partner_uid")
                  .remove("ecdh_shared_key")
                  .remove("disappear_ms")
-                 .apply();
+                 .commit();
             try { FirebaseAuth.getInstance().signOut(); } catch (Exception ignored) {}
             Intent intent = new Intent(this, SignInActivity.class);
             intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TASK);

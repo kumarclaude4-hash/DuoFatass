@@ -238,7 +238,12 @@ public class ContactManager {
         final String partnerName = partnerDisplayName != null ? partnerDisplayName : "DuoShield User";
 
         // Get Firebase ID token first, then call server on background thread
-        FirebaseAuth.getInstance().getCurrentUser().getIdToken(false)
+        com.google.firebase.auth.FirebaseUser currentUser = FirebaseAuth.getInstance().getCurrentUser();
+        if (currentUser == null) {
+            if (callback != null) callback.onError("Not signed in. Please sign in and try again.");
+            return;
+        }
+        currentUser.getIdToken(false)
             .addOnSuccessListener(result -> {
                 String idToken = result.getToken();
                 SharedExecutors.executeIo(context, () -> {
@@ -319,12 +324,19 @@ public class ContactManager {
 
     // ── Utility ─────────���─────────────────────────────────────────────────────
 
+    private static final int MAX_HTTP_RESPONSE_BYTES = 1024 * 1024; // 1 MiB
+
     /** InputStream#readAllBytes() requires API 33; minSdk is 26, so read manually. */
     private static byte[] readAllBytesCompat(InputStream is) throws java.io.IOException {
         java.io.ByteArrayOutputStream buf = new java.io.ByteArrayOutputStream();
         byte[] chunk = new byte[8192];
         int n;
+        int total = 0;
         while ((n = is.read(chunk)) != -1) {
+            total += n;
+            if (total > MAX_HTTP_RESPONSE_BYTES) {
+                throw new java.io.IOException("Server response exceeded maximum size");
+            }
             buf.write(chunk, 0, n);
         }
         return buf.toByteArray();

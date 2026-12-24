@@ -62,7 +62,11 @@ public final class SealedSenderEnvelope {
             String conversationId) throws Exception {
         byte[] sharedSecret = Curve.calculateAgreement(
                 partnerIdentity.getPublicKey(), myIdentity.getPrivateKey());
-        return deriveEnvelopeKeyFromSharedSecret(sharedSecret, conversationId);
+        try {
+            return deriveEnvelopeKeyFromSharedSecret(sharedSecret, conversationId);
+        } finally {
+            java.util.Arrays.fill(sharedSecret, (byte) 0);
+        }
     }
 
     /** Deterministic HKDF-SHA256 derivation (exposed for plain-JVM unit tests). */
@@ -74,12 +78,16 @@ public final class SealedSenderEnvelope {
         Mac extract = Mac.getInstance("HmacSHA256");
         extract.init(new SecretKeySpec(salt.length > 0 ? salt : new byte[32], "HmacSHA256"));
         byte[] prk = extract.doFinal(sharedSecret);
-        // HKDF-Expand (single 32-byte block: T(1) = HMAC(PRK, info || 0x01))
-        Mac expand = Mac.getInstance("HmacSHA256");
-        expand.init(new SecretKeySpec(prk, "HmacSHA256"));
-        expand.update(HKDF_INFO);
-        expand.update((byte) 0x01);
-        return expand.doFinal();
+        try {
+            // HKDF-Expand (single 32-byte block: T(1) = HMAC(PRK, info || 0x01))
+            Mac expand = Mac.getInstance("HmacSHA256");
+            expand.init(new SecretKeySpec(prk, "HmacSHA256"));
+            expand.update(HKDF_INFO);
+            expand.update((byte) 0x01);
+            return expand.doFinal();
+        } finally {
+            java.util.Arrays.fill(prk, (byte) 0);
+        }
     }
 
     /**

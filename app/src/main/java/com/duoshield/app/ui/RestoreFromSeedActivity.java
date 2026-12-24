@@ -161,7 +161,7 @@ public class RestoreFromSeedActivity extends AppCompatActivity {
         btnRestore.setOnClickListener(v -> attemptRestore());
 
         android.widget.ImageView btnBack = findViewById(R.id.btnBack);
-        if (btnBack != null) btnBack.setOnClickListener(v -> onBackPressed());
+        if (btnBack != null) btnBack.setOnClickListener(v -> getOnBackPressedDispatcher().onBackPressed());
     }
 
     /**

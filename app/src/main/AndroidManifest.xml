@@ -24,7 +24,7 @@
       over the lock screen on Android 14+ (API 34+).  Without this the system silently
       drops the full-screen intent and the callee never sees the ringing screen.
       On Android 10-13 the permission is auto-granted; on 14+ the user must allow it
-      via Settings → Apps → Special app access → Display over other apps.
+      via Settings → Apps → Special app access → Full screen notifications (ACTION_MANAGE_APP_USE_FULL_SCREEN_INTENT).
     -->
     <uses-permission android:name="android.permission.USE_FULL_SCREEN_INTENT" />
     <!-- Keep the process alive during active calls (required by CallForegroundService). -->

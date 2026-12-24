@@ -246,7 +246,7 @@ public class DuressManager {
 
         // Derive against a throwaway decoy when slot B is absent or malformed, so the
         // work performed is identical to the armed case.
-        byte[] salt, expected;
+        byte[] salt = null, expected = null, actual = null;
         try {
             int sep = stored != null ? stored.indexOf(':') : -1;
             if (sep > 0) {
@@ -260,11 +260,15 @@ public class DuressManager {
                 rng.nextBytes(expected);
                 armed = false;
             }
-            byte[] actual = pbkdf2(enteredPin, salt);
+            actual = pbkdf2(enteredPin, salt);
             boolean match = constantTimeEquals(expected, actual);
             return armed && match;
         } catch (Exception e) {
             return false;
+        } finally {
+            if (salt != null) java.util.Arrays.fill(salt, (byte) 0);
+            if (expected != null) java.util.Arrays.fill(expected, (byte) 0);
+            if (actual != null) java.util.Arrays.fill(actual, (byte) 0);
         }
     }
 
