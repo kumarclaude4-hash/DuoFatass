@@ -349,3 +349,15 @@ test("resolveAndCheckHost short-circuits IP literals without calling DNS", async
   assert.equal(bracketed.ok, true);
   assert.deepEqual(bracketed.addresses, ["2606:4700::1"], "brackets stripped for the caller");
 });
+
+test("isBlockedIpAddress blocks translated, discard, Teredo, and 6to4 IPv6 ranges", () => {
+  for (const addr of [
+    "::ffff:0:127.0.0.1",
+    "100::1",
+    "2001:0:4136:e378:8000:63bf:3fff:fdd2",
+    "2002:c000:0204::1",
+  ]) {
+    const verdict = guard.isBlockedIpAddress(addr);
+    assert.equal(verdict.blocked, true, `expected ${addr} to be blocked`);
+  }
+});

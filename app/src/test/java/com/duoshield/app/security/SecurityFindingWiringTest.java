@@ -406,4 +406,60 @@ public class SecurityFindingWiringTest {
         assertTrue("restore must not invoke synchronous promotion on the UI thread",
                 !source.contains("PinManager.promoteDevicePinToCurrentUser(this)"));
     }
+
+    @Test
+    public void auditRegressionInvariantsHoldAcrossDatabaseCallTurnStorageAndPinLockout()
+            throws IOException {
+        String db = readProjectFile("app/src/main/java/com/duoshield/app/db/AppDatabase.java");
+        assertTrue("AppDatabase must check SQLite plaintext header before deleting an unopenable DB",
+                db.contains("SQLite format 3"));
+        assertTrue("AppDatabase must create secondary indices on fresh install",
+                db.contains("createSecondaryIndices(db)"));
+        int factoryAt = db.indexOf("new SupportFactory(passphrase)");
+        int openAt = db.indexOf("getWritableDatabase()", factoryAt);
+        int fillAt = db.indexOf("Arrays.fill(passphrase, (byte) 0)", factoryAt);
+        assertTrue("AppDatabase must not zero SQLCipher passphrase before getWritableDatabase()",
+                factoryAt >= 0 && openAt > factoryAt && (fillAt < 0 || fillAt > openAt));
+
+        String msg = readProjectFile("app/src/main/java/com/duoshield/app/models/Message.java");
+        assertTrue("Message.caption must be @NonNull to match MIGRATION_21_22",
+                msg.contains("@androidx.annotation.NonNull") || msg.contains("@NonNull"));
+
+        String callSession = readProjectFile("app/src/main/java/com/duoshield/app/call/CallSession.java");
+        assertTrue("CallSession must track focusMuted separately from user muted",
+                callSession.contains("private volatile boolean focusMuted;")
+                        && callSession.contains("return muted || focusMuted;")
+                        && callSession.contains("setMuted(!isMuted());"));
+
+        String turn = readProjectFile("app/src/main/java/com/duoshield/app/call/TurnCredentialFetcher.java");
+        assertTrue("TurnCredentialFetcher must reject empty urls arrays",
+                turn.contains("if (urlsArr.length() == 0)"));
+        assertTrue("TurnCredentialFetcher must force-refresh Firebase ID token on 401/403",
+                turn.contains("user.getIdToken(/* forceRefresh= */ true)"));
+
+        String b2 = readProjectFile("app/src/main/java/com/duoshield/app/util/B2StorageHelper.java");
+        int loadMediaAt = b2.indexOf("public static void loadMedia(Context ctx");
+        int dlAt = b2.indexOf("byte[] raw = downloadFile(b2Path);", loadMediaAt);
+        int removeAt = b2.indexOf("IN_FLIGHT.remove(b2Path);", loadMediaAt);
+        assertTrue("B2StorageHelper.loadMedia must remove IN_FLIGHT entry after download completes",
+                loadMediaAt >= 0 && dlAt > loadMediaAt && removeAt > dlAt);
+        assertTrue("B2StorageHelper must bound CAP_TOKEN_CACHE and expose clearMemoryCaches()",
+                b2.contains("CAP_TOKEN_CACHE_MAX") && b2.contains("public static void clearMemoryCaches()"));
+
+        String wipe = readProjectFile("app/src/main/java/com/duoshield/app/util/WipeHelper.java");
+        assertTrue("WipeHelper must clear in-memory B2 and link-preview caches on wipe",
+                wipe.contains("B2StorageHelper.clearMemoryCaches()")
+                        && wipe.contains("LinkPreviewFetcher.clearCache()"));
+
+        for (String pinActivity : new String[] {
+                "app/src/main/java/com/duoshield/app/ui/ForcedDuressRotationActivity.java",
+                "app/src/main/java/com/duoshield/app/ui/ManageUnlockCodesActivity.java"
+        }) {
+            String act = readProjectFile(pinActivity);
+            assertTrue(pinActivity + " must enforce PinManager lockout",
+                    act.contains("PinManager.getLockoutRemainingMs(this)")
+                            && act.contains("PinManager.recordFailedAttempt(this)")
+                            && act.contains("PinManager.clearFailedAttempts(this)"));
+        }
+    }
 }
