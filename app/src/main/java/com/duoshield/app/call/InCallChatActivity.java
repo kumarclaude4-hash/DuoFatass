@@ -697,16 +697,16 @@ public class InCallChatActivity extends AppCompatActivity {
             Long   tsObj    = ds.getLong("ts");
             if (TextUtils.isEmpty(rawText) || senderId == null) continue;
             long ts = tsObj != null ? tsObj : 0L;
-            String displayText = rawText;
-            if (InCallChatCrypto.isEncrypted(rawText)) {
-                if (key == null) {
-                    displayText = "Decrypting…";
-                } else {
-                    try {
-                        displayText = InCallChatCrypto.decrypt(key, callId, senderId, ts, rawText);
-                    } catch (Exception ex) {
-                        displayText = "Unable to decrypt message";
-                    }
+            String displayText;
+            if (!InCallChatCrypto.isEncrypted(rawText)) {
+                displayText = "Unable to decrypt message";
+            } else if (key == null) {
+                displayText = "Decrypting…";
+            } else {
+                try {
+                    displayText = InCallChatCrypto.decrypt(key, callId, senderId, ts, rawText);
+                } catch (Exception ex) {
+                    displayText = "Unable to decrypt message";
                 }
             }
             updated.add(new InCallChatMessage(

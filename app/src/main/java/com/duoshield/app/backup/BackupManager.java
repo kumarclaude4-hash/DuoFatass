@@ -400,9 +400,12 @@ public final class BackupManager {
 
                 updateMetaAbsolute(fdb, uid, written);
 
-                // Mark last successful full backup timestamp
-                ctx.getSharedPreferences(PREF_FILE, Context.MODE_PRIVATE)
-                   .edit().putLong(PREF_LAST_BAK, System.currentTimeMillis()).apply();
+                // Mark last successful full backup timestamp only when zero messages failed,
+                // so a partial failure does not advance the watermark past unbacked messages.
+                if (failed == 0) {
+                    ctx.getSharedPreferences(PREF_FILE, Context.MODE_PRIVATE)
+                       .edit().putLong(PREF_LAST_BAK, System.currentTimeMillis()).apply();
+                }
 
                 Log.d(TAG, "syncAll: wrote " + written + "/" + total
                         + " messages (" + failed + " failed)");
@@ -566,8 +569,10 @@ public final class BackupManager {
                 failed  += batchResult[1];
 
                 if (written > 0) {
-                    ctx.getSharedPreferences(PREF_FILE, Context.MODE_PRIVATE)
-                       .edit().putLong(PREF_LAST_BAK, System.currentTimeMillis()).apply();
+                    if (failed == 0) {
+                        ctx.getSharedPreferences(PREF_FILE, Context.MODE_PRIVATE)
+                           .edit().putLong(PREF_LAST_BAK, System.currentTimeMillis()).apply();
+                    }
                     updateMeta(fdb, uid);
                 }
 

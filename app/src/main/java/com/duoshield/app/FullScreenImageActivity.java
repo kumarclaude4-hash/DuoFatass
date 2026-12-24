@@ -21,7 +21,7 @@ import com.duoshield.app.util.B2StorageHelper;
 import java.io.InputStream;
 import java.io.OutputStream;
 import java.net.URL;
-import java.util.concurrent.Executors;
+import com.duoshield.app.util.SharedExecutors;
 
 public class FullScreenImageActivity extends BaseActivity {
 
@@ -369,7 +369,7 @@ public class FullScreenImageActivity extends BaseActivity {
         if (isDestroyed() || isFinishing()) return;
         final int reqW = (photoView != null) ? photoView.getWidth()  : 0;
         final int reqH = (photoView != null) ? photoView.getHeight() : 0;
-        Executors.newSingleThreadExecutor().execute(() -> {
+        SharedExecutors.executeIo(this, () -> {
             // Pass 1: decode bounds only (no pixel allocation) to calculate inSampleSize
             BitmapFactory.Options opts = new BitmapFactory.Options();
             opts.inJustDecodeBounds = true;
@@ -489,7 +489,7 @@ public class FullScreenImageActivity extends BaseActivity {
         if (B2StorageHelper.isB2Path(imageUrl)) {
             B2StorageHelper.loadMedia(this, imageUrl, mediaKey, new B2StorageHelper.MediaCallback() {
                 @Override public void onLoaded(byte[] plainBytes) {
-                    Executors.newSingleThreadExecutor().execute(() -> writeImageToGallery(plainBytes));
+                    SharedExecutors.executeIo(FullScreenImageActivity.this, () -> writeImageToGallery(plainBytes));
                 }
                 @Override public void onError(Exception e) {
                     if (isDestroyed() || isFinishing()) return;
@@ -499,7 +499,7 @@ public class FullScreenImageActivity extends BaseActivity {
             });
         } else {
             // Legacy public URL
-            Executors.newSingleThreadExecutor().execute(() -> {
+            SharedExecutors.executeIo(this, () -> {
                 try (InputStream in = new URL(imageUrl).openStream()) {
                     java.io.ByteArrayOutputStream baos = new java.io.ByteArrayOutputStream();
                     byte[] buf = new byte[4096]; int n;
@@ -562,7 +562,7 @@ public class FullScreenImageActivity extends BaseActivity {
                     if (isDestroyed() || isFinishing()) return;
                     // Hop to a worker: withRotationBaked() does a full-res decode + JPEG
                     // encode, and this callback can land on the main thread.
-                    Executors.newSingleThreadExecutor().execute(() -> {
+                    SharedExecutors.executeIo(FullScreenImageActivity.this, () -> {
                         final byte[] out = withRotationBaked(plainBytes);
                         if (isDestroyed() || isFinishing()) return;
                         runOnUiThread(() ->
@@ -578,7 +578,7 @@ public class FullScreenImageActivity extends BaseActivity {
             });
         } else {
             // Legacy public URL
-            Executors.newSingleThreadExecutor().execute(() -> {
+            SharedExecutors.executeIo(this, () -> {
                 try (InputStream in = new URL(imageUrl).openStream()) {
                     java.io.ByteArrayOutputStream baos = new java.io.ByteArrayOutputStream();
                     byte[] buf = new byte[4096]; int n;

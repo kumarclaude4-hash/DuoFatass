@@ -684,26 +684,28 @@ public final class SignalKeyManager {
      * @return The first ID in the reserved range; callers use {@code [start, start+count)}.
      */
     public static int getAndIncrementNextPreKeyId(Context ctx, int count) {
-        SharedPreferences prefs = SecurePrefs.get(ctx);
-        String stored = prefs.getString(KEY_PREKEY_NEXT_ID, null);
-        int nextId;
-        if (stored == null) {
-            // Legacy devices that pre-date this field: start beyond the initial batch.
-            nextId = ONE_TIME_PREKEY_ID_START + ONE_TIME_PREKEY_COUNT;
-        } else {
-            try { nextId = Integer.parseInt(stored); }
-            catch (NumberFormatException e) {
+        synchronized (PREKEY_LOCK) {
+            SharedPreferences prefs = SecurePrefs.get(ctx);
+            String stored = prefs.getString(KEY_PREKEY_NEXT_ID, null);
+            int nextId;
+            if (stored == null) {
+                // Legacy devices that pre-date this field: start beyond the initial batch.
                 nextId = ONE_TIME_PREKEY_ID_START + ONE_TIME_PREKEY_COUNT;
+            } else {
+                try { nextId = Integer.parseInt(stored); }
+                catch (NumberFormatException e) {
+                    nextId = ONE_TIME_PREKEY_ID_START + ONE_TIME_PREKEY_COUNT;
+                }
             }
+            int newNext = nextId + count;
+            // Correct 1-based wrap at the 24-bit Signal spec limit (BUG-S12).
+            // Previous formula: (newNext % MAX) + 1 is off by one when newNext == MAX+1:
+            //   (MAX+1) % MAX = 1, then +1 = 2 instead of 1.
+            // Correct formula: ((newNext - 1) % MAX) + 1
+            if (newNext > MAX_PREKEY_ID) newNext = ((newNext - 1) % MAX_PREKEY_ID) + 1;
+            prefs.edit().putString(KEY_PREKEY_NEXT_ID, String.valueOf(newNext)).apply();
+            return nextId;
         }
-        int newNext = nextId + count;
-        // Correct 1-based wrap at the 24-bit Signal spec limit (BUG-S12).
-        // Previous formula: (newNext % MAX) + 1 is off by one when newNext == MAX+1:
-        //   (MAX+1) % MAX = 1, then +1 = 2 instead of 1.
-        // Correct formula: ((newNext - 1) % MAX) + 1
-        if (newNext > MAX_PREKEY_ID) newNext = ((newNext - 1) % MAX_PREKEY_ID) + 1;
-        prefs.edit().putString(KEY_PREKEY_NEXT_ID, String.valueOf(newNext)).apply();
-        return nextId;
     }
 
     /**
@@ -719,19 +721,21 @@ public final class SignalKeyManager {
      */
     public static void storeNewPreKeys(Context ctx, List<PreKeyRecord> newKeys)
             throws java.io.IOException {
-        SharedPreferences prefs  = SecurePrefs.get(ctx);
-        String            idsStr = prefs.getString(KEY_PREKEY_IDS, "");
-        StringBuilder     ids    = new StringBuilder(idsStr);
+        synchronized (PREKEY_LOCK) {
+            SharedPreferences prefs  = SecurePrefs.get(ctx);
+            String            idsStr = prefs.getString(KEY_PREKEY_IDS, "");
+            StringBuilder     ids    = new StringBuilder(idsStr);
 
-        SharedPreferences.Editor editor = prefs.edit();
-        for (PreKeyRecord pk : newKeys) {
-            editor.putString(KEY_PREKEY_PREFIX + pk.getId(),
-                    Base64.encodeToString(pk.serialize(), Base64.NO_WRAP));
-            if (ids.length() > 0) ids.append(',');
-            ids.append(pk.getId());
+            SharedPreferences.Editor editor = prefs.edit();
+            for (PreKeyRecord pk : newKeys) {
+                editor.putString(KEY_PREKEY_PREFIX + pk.getId(),
+                        Base64.encodeToString(pk.serialize(), Base64.NO_WRAP));
+                if (ids.length() > 0) ids.append(',');
+                ids.append(pk.getId());
+            }
+            editor.putString(KEY_PREKEY_IDS, ids.toString());
+            editor.apply();
         }
-        editor.putString(KEY_PREKEY_IDS, ids.toString());
-        editor.apply();
         Log.d(TAG, "storeNewPreKeys: persisted " + newKeys.size() + " keys locally.");
     }
 

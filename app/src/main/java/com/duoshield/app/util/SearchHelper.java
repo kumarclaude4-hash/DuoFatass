@@ -99,7 +99,7 @@ public final class SearchHelper {
     private static String filterSql(Filter filter) {
         switch (filter) {
             case MEDIA:
-                return "AND m.mediaType IN ('image','video','album','voice') ";
+                return "AND m.mediaType IN ('image','video','album','media_group','voice') ";
             case FILES:
                 return "AND m.mediaType IN ('file','document') ";
             case LINKS:
@@ -154,7 +154,8 @@ public final class SearchHelper {
         switch (filter) {
             case MEDIA: return m.getMediaType() != null &&
                     (m.getMediaType().equals("image") || m.getMediaType().equals("video")
-                            || m.getMediaType().equals("album") || m.getMediaType().equals("voice"));
+                            || m.getMediaType().equals("album") || m.getMediaType().equals("media_group")
+                            || m.getMediaType().equals("voice"));
             case FILES: return "file".equals(m.getMediaType()) || "document".equals(m.getMediaType());
             case LINKS: return m.getText().contains("http://") || m.getText().contains("https://");
             case STARRED: return m.starred;

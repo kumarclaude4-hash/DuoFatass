@@ -975,7 +975,12 @@ public class CallManager {
                 // peers agree on the negotiated codec parameters.
                 SessionDescription sdp = new SessionDescription(
                         rawSdp.type, tuneSdpForQuality(rawSdp.description));
-                peerConnection.setLocalDescription(new SdpObserver() {
+                PeerConnection curPc;
+                synchronized (cleanupLock) {
+                    if (cleanedUp || peerConnection == null) return;
+                    curPc = peerConnection;
+                }
+                curPc.setLocalDescription(new SdpObserver() {
                     @Override public void onCreateSuccess(SessionDescription s) {}
                     @Override public void onSetSuccess() {
                         withSignalingKey(key -> {
@@ -1351,7 +1356,12 @@ public class CallManager {
             public void onCreateSuccess(SessionDescription rawSdp) {
                 SessionDescription sdp = new SessionDescription(
                         rawSdp.type, tuneSdpForQuality(rawSdp.description));
-                peerConnection.setLocalDescription(new SdpObserver() {
+                PeerConnection curPc;
+                synchronized (cleanupLock) {
+                    if (cleanedUp || peerConnection == null) return;
+                    curPc = peerConnection;
+                }
+                curPc.setLocalDescription(new SdpObserver() {
                     @Override public void onCreateSuccess(SessionDescription s) {}
                     @Override public void onSetSuccess() {
                         withSignalingKey(key -> {

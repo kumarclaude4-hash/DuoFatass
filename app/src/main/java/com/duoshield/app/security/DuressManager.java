@@ -348,7 +348,7 @@ public class DuressManager {
                     .remove(KEY_DURESS_LEGACY);
             String legacyUidKey = legacyUidKey();
             if (legacyUidKey != null) ed.remove(legacyUidKey);
-            ed.apply();
+            ed.commit();
         } catch (Exception e) {
             android.util.Log.e("DuressManager", "Failed to disarm secondary slot" + " (" + com.duoshield.app.util.LogRedact.error(e) + ")");
         }

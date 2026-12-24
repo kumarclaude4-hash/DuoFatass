@@ -7,6 +7,7 @@ import androidx.annotation.NonNull;
 import androidx.work.Worker;
 import androidx.work.WorkerParameters;
 
+import org.signal.libsignal.protocol.state.KyberPreKeyRecord;
 import org.signal.libsignal.protocol.state.SignedPreKeyRecord;
 
 /**
@@ -53,30 +54,40 @@ public final class SignedPreKeyRotationWorker extends Worker {
             return Result.success();
         }
 
-        SignedPreKeyRecord current = SignalKeyManager.getSignedPreKey(ctx);
-        if (current == null) {
-            Log.w(TAG, "No signed pre-key in store — skipping rotation.");
-            return Result.success();
+        long now = System.currentTimeMillis();
+
+        SignedPreKeyRecord currentSpk = SignalKeyManager.getSignedPreKey(ctx);
+        boolean spkNeedsRotation = false;
+        if (currentSpk == null) {
+            Log.w(TAG, "No signed pre-key in store — skipping SPK rotation.");
+        } else {
+            long spkAgeMs = now - currentSpk.getTimestamp();
+            long spkAgeDays = spkAgeMs / 86_400_000L;
+            spkNeedsRotation = spkAgeMs >= ROTATION_INTERVAL_MS;
+            if (!spkNeedsRotation) {
+                Log.d(TAG, "SPK is " + spkAgeDays + " day(s) old — no rotation needed.");
+            } else {
+                Log.d(TAG, "SPK is " + spkAgeDays + " day(s) old — rotating now.");
+            }
         }
 
-        long ageMs = System.currentTimeMillis() - current.getTimestamp();
-        long ageDays = ageMs / 86_400_000L;
+        // Check Kyber pre-key age independently so a prior retry where SPK rotated
+        // and Kyber threw still rotates Kyber on the next attempt.
+        KyberPreKeyRecord currentKyber = SignalKeyManager.getCurrentKyberPreKey(ctx);
+        boolean kyberNeedsRotation = currentKyber == null
+                || (now - currentKyber.getTimestamp()) >= ROTATION_INTERVAL_MS;
 
-        if (ageMs < ROTATION_INTERVAL_MS) {
-            Log.d(TAG, "SPK is " + ageDays + " day(s) old — no rotation needed.");
+        if (!spkNeedsRotation && !kyberNeedsRotation) {
             return Result.success();
         }
-
-        Log.d(TAG, "SPK is " + ageDays + " day(s) old — rotating now.");
 
         try {
-            SignalKeyManager.rotateSignedPreKey(ctx);
-
-            // Co-rotate the Kyber last-resort pre-key on the same schedule.
-            // This limits how long a compromised Kyber private key could be
-            // exploited to break PQXDH forward secrecy.
-            SignalKeyManager.rotateKyberPreKey(ctx);
-
+            if (spkNeedsRotation) {
+                SignalKeyManager.rotateSignedPreKey(ctx);
+            }
+            if (kyberNeedsRotation) {
+                SignalKeyManager.rotateKyberPreKey(ctx);
+            }
             return Result.success();
         } catch (Exception e) {
             Log.e(TAG, "SPK / Kyber rotation failed — will retry (" + com.duoshield.app.util.LogRedact.error(e) + ")");

@@ -71,7 +71,8 @@ public class MessageReplyReceiver extends BroadcastReceiver {
         MessageBuilder.sendTextMessage(appCtx, convId, myUid, targetPartner,
             trimmed, null, null);
 
-        NotificationManagerCompat.from(appCtx).cancel(MarkReadReceiver.NOTIF_ID);
+        int notifId = (convId != null && !convId.isEmpty()) ? convId.hashCode() : MarkReadReceiver.NOTIF_ID;
+        NotificationManagerCompat.from(appCtx).cancel(notifId);
         // Keep the receiver alive briefly so the serial crypto + outbox/Firestore
         // write finishes before Android can reclaim the background process.
         new android.os.Handler(android.os.Looper.getMainLooper())

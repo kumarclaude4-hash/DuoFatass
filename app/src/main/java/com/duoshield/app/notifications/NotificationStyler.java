@@ -157,19 +157,33 @@ public class NotificationStyler {
             String title = callerName + (isVideo ? " • Video call" : " • Voice call");
             int answerIcon = isVideo ? R.drawable.ic_videocam : R.drawable.ic_call_phone;
 
+            android.app.Notification publicCall = new NotificationCompat.Builder(ctx, CH_CALLS)
+                    .setSmallIcon(R.drawable.ic_call_phone)
+                    .setContentTitle("Incoming call")
+                    .setCategory(NotificationCompat.CATEGORY_CALL)
+                    .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
+                    .build();
+
             NotificationCompat.Builder builder = new NotificationCompat.Builder(ctx, CH_CALLS)
                     .setSmallIcon(R.drawable.ic_call_phone)
                     .setContentTitle("Incoming call")
                     .setContentText(title)
                     .setPriority(NotificationCompat.PRIORITY_HIGH)
                     .setCategory(NotificationCompat.CATEGORY_CALL)
+                    .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
+                    .setPublicVersion(publicCall)
                     .setAutoCancel(true)
                     .setOngoing(true)
                     .setTimeoutAfter(32_000L)
-                    .setFullScreenIntent(fullScreenPi, true)
                     .setContentIntent(fullScreenPi)
                     .addAction(R.drawable.ic_call_end, "Decline", declinePi)
                     .addAction(answerIcon, "Answer", answerPi);
+
+            NotificationManager nm = (NotificationManager) ctx.getSystemService(Context.NOTIFICATION_SERVICE);
+            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.UPSIDE_DOWN_CAKE
+                    || (nm != null && nm.canUseFullScreenIntent())) {
+                builder.setFullScreenIntent(fullScreenPi, true);
+            }
 
             int notifId = incomingCallNotifId(callId);
             NotificationManagerCompat.from(ctx).notify(notifId, builder.build());
@@ -182,11 +196,18 @@ public class NotificationStyler {
     public static void showMissedCall(Context ctx, String callerName, String callId) {
         if (!NotificationManagerCompat.from(ctx).areNotificationsEnabled()) return;
         try {
+            android.app.Notification publicMissed = new NotificationCompat.Builder(ctx, CH_MESSAGES)
+                    .setSmallIcon(R.drawable.ic_call_phone)
+                    .setContentTitle("Missed call")
+                    .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
+                    .build();
             NotificationCompat.Builder builder = new NotificationCompat.Builder(ctx, CH_MESSAGES)
                     .setSmallIcon(R.drawable.ic_call_phone)
                     .setContentTitle("Missed call")
                     .setContentText("Missed call from " + callerName)
                     .setPriority(NotificationCompat.PRIORITY_DEFAULT)
+                    .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
+                    .setPublicVersion(publicMissed)
                     .setAutoCancel(true);
             int notifId = NOTIF_ID_CALL_BASE + 1000 + (callId != null ? Math.floorMod(callId.hashCode(), 500) : 0);
             NotificationManagerCompat.from(ctx).notify(notifId, builder.build());

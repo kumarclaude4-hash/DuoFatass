@@ -21,7 +21,8 @@ public class MarkReadReceiver extends BroadcastReceiver {
             ReadReceiptHelper.markAllRead(context, convId, myUid);
             UnreadCountHelper.reset(context, convId, myUid);
         }
-        NotificationManagerCompat.from(context).cancelAll();
+        int notifId = (convId != null && !convId.isEmpty()) ? convId.hashCode() : NOTIF_ID;
+        NotificationManagerCompat.from(context).cancel(notifId);
         context.getSharedPreferences("duoshield_prefs", Context.MODE_PRIVATE)
                .edit().putInt("badge_count", 0).apply();
     }
