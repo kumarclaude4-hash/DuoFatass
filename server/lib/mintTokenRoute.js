@@ -96,8 +96,8 @@ function createMintTokenRouteHandler(dependencies) {
 
       const { userId, identityPubKeyHex, nonce, signatureHex, inviteToken } =
         JSON.parse(body);
-      if (!userId || typeof userId !== "string" ||
-          !identityPubKeyHex || typeof identityPubKeyHex !== "string") {
+      if (!userId || typeof userId !== "string" || userId.length > 128 ||
+          !identityPubKeyHex || typeof identityPubKeyHex !== "string" || identityPubKeyHex.length > 256) {
         res.writeHead(400, { "Content-Type": "text/plain" });
         res.end("Missing or invalid userId / identityPubKeyHex");
         return;

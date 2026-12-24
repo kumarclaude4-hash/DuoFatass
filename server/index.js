@@ -477,13 +477,37 @@ function checkLinkPreviewImageRateLimit(ip) {
 // (proxy-appended, not client-controlled) via getClientIp(). See CRIT-1 fix.
 const IP_WINDOW_MS  = 15 * 60 * 1000; // 15 minutes
 const IP_MAX_HITS   = 5;
-const ipHits = new Map(); // ip → { count, windowStart }
+const ipHits = new Map(); // /mintToken ip → { count, windowStart }
+const challengeIpHits = new Map(); // /mintChallenge ip → { count, windowStart }
+const duressLockIpHits = new Map(); // /duress-lock ip → { count, windowStart }
+const CHALLENGE_IP_MAX_HITS = 10;
+const DURESS_IP_MAX_HITS = 10;
 
-// Purge stale IP entries every 30 minutes so the Map doesn't grow forever.
+function checkBucketRateLimit(bucket, ip, maxHits = IP_MAX_HITS) {
+  const now = Date.now();
+  const rec = bucket.get(ip);
+  if (!rec || now - rec.windowStart > IP_WINDOW_MS) {
+    if (!rec && bucket.size >= 50_000) {
+      for (const [k, v] of bucket) {
+        if (now - v.windowStart > IP_WINDOW_MS) bucket.delete(k);
+      }
+      if (bucket.size >= 50_000) return false;
+    }
+    bucket.set(ip, { count: 1, windowStart: now });
+    return true;
+  }
+  if (rec.count >= maxHits) return false;
+  rec.count++;
+  return true;
+}
+
+// Purge stale IP entries every 30 minutes so the Maps don't grow forever.
 const ipHitsCleanupTimer = setInterval(() => {
   const cutoff = Date.now() - IP_WINDOW_MS;
-  for (const [ip, rec] of ipHits) {
-    if (rec.windowStart < cutoff) ipHits.delete(ip);
+  for (const bucket of [ipHits, challengeIpHits, duressLockIpHits]) {
+    for (const [ip, rec] of bucket) {
+      if (rec.windowStart < cutoff) bucket.delete(ip);
+    }
   }
 }, 30 * 60 * 1000);
 if (typeof ipHitsCleanupTimer.unref === "function") ipHitsCleanupTimer.unref();
@@ -596,6 +620,8 @@ if (typeof turnDailyCleanupTimer.unref === "function") turnDailyCleanupTimer.unr
 //   worker: npx wrangler secret put MEDIA_TOKEN_SECRET
 // This value must NEVER be compiled into the Android app — that is precisely the
 // weakness it replaces.
+const adminSecret = require("./lib/adminSecret");
+
 const MEDIA_TOKEN_SECRET = (() => {
   const raw = process.env.MEDIA_TOKEN_SECRET || "";
   if (!raw) {
@@ -737,7 +763,6 @@ const ADMIN_TOKEN = process.env.ADMIN_TOKEN || "";
 // the panel returning 503 (see requireAdminAuth), which is already safe, and
 // hard-failing there would break deployments that legitimately never enable the
 // admin panel. A *weak* token is the dangerous case, because it is open.
-const adminSecret = require("./lib/adminSecret");
 if (ADMIN_TOKEN) {
   const verdict = adminSecret.evaluateSecretStrength("ADMIN_TOKEN", ADMIN_TOKEN);
   if (!verdict.ok) {
@@ -822,11 +847,12 @@ const adminSessionStore = createAdminSessionStore({
 
 // Firestore TTL is asynchronous cleanup only; validate() checks both expiry
 // timestamps synchronously in its transaction and never relies on this sweep.
-setInterval(() => {
+const adminSessionSweepTimer = setInterval(() => {
   adminSessionStore.sweep().catch((err) => {
     console.warn("admin sessions: expired-record cleanup failed:", err.message);
   });
 }, 5 * 60 * 1000);
+if (typeof adminSessionSweepTimer.unref === "function") adminSessionSweepTimer.unref();
 
 // S04-L3: the admin brute-force failure counter (formerly the `adminIpFails`
 // Map right here) lived only in process memory, so a Render redeploy/crash/
@@ -2602,13 +2628,13 @@ const server = http.createServer((req, res) => {
     collectBody(req, res, async (body) => {
       try {
         const clientIp = getClientIp(req);
-        if (!checkIpRateLimit(clientIp)) {
+        if (!checkBucketRateLimit(challengeIpHits, clientIp, CHALLENGE_IP_MAX_HITS)) {
           res.writeHead(429, { "Content-Type": "text/plain" });
           res.end("Too many requests from this IP — wait 15 min and retry");
           return;
         }
         const { userId } = JSON.parse(body);
-        if (!userId || typeof userId !== "string") {
+        if (!userId || typeof userId !== "string" || userId.length > 128) {
           res.writeHead(400, { "Content-Type": "text/plain" });
           res.end("Missing or invalid userId");
           return;
@@ -2656,9 +2682,7 @@ const server = http.createServer((req, res) => {
   //   lib/challengeStore.js (nonce) + lib/identityVerify.js (verification), both
   //   of which do exist and have passing tests you can run.
   //
-  // The actual /mintToken HTTP boundary is extracted and exercised by
-  // mintTokenRoutes.test.js plus mintTokenRoutes.firestore.integration.test.js.
-  if (handleMintTokenRoute(req, res)) return;
+  // Note: /mintToken is dispatched above via handleMintTokenRoute(req, res).
 
   // ── POST /migrateUid ──────────────────────��──────────────────────────────────
   //
@@ -3257,7 +3281,7 @@ const server = http.createServer((req, res) => {
         const expiresAt = Date.now() + MEDIA_TOKEN_TTL_MS[op];
         const token     = signMediaToken({ op, key, uid, expiresAt });
 
-        res.writeHead(200, { "Content-Type": "application/json" });
+        res.writeHead(200, { "Content-Type": "application/json", "Cache-Control": "no-store" });
         res.end(JSON.stringify({ token, expiresAt }));
       } catch (e) {
         sendServerError(res, "mediaToken", e);
@@ -3649,16 +3673,30 @@ const server = http.createServer((req, res) => {
           return;
         }
 
+        if (validated.value.path && !isAllowedMediaKey(validated.value.path)) {
+          res.writeHead(400, { "Content-Type": "text/plain" });
+          res.end("Invalid media path");
+          return;
+        }
         const doc = buildSealedMessageDoc(
           validated.value,
           admin.firestore.FieldValue.serverTimestamp()
         );
-        await db
-          .collection("chats")
-          .doc(validated.value.conversationId)
-          .collection("messages")
-          .doc(validated.value.msgId)
-          .set(doc);
+        try {
+          await db
+            .collection("chats")
+            .doc(validated.value.conversationId)
+            .collection("messages")
+            .doc(validated.value.msgId)
+            .create(doc);
+        } catch (createErr) {
+          if (createErr && (createErr.code === 6 || createErr.code === "already-exists")) {
+            res.writeHead(409, { "Content-Type": "text/plain" });
+            res.end("Message already exists");
+            return;
+          }
+          throw createErr;
+        }
 
         res.writeHead(200, { "Content-Type": "application/json" });
         res.end(JSON.stringify({ ok: true, id: validated.value.msgId }));
@@ -3794,7 +3832,7 @@ const server = http.createServer((req, res) => {
           return;
         }
         // data.iceServers = { urls: [...], username: "...", credential: "..." }
-        res.writeHead(200, { "Content-Type": "application/json" });
+        res.writeHead(200, { "Content-Type": "application/json", "Cache-Control": "no-store" });
         res.end(JSON.stringify(data.iceServers));
       } catch (e) {
         console.error("turnCredentials error:", e.message);
@@ -4076,7 +4114,7 @@ const server = http.createServer((req, res) => {
               // Validate the extracted URL before returning it to the client.
               // A malicious page could set og:image to a javascript:, data:, or
               // internal-network URL — reject anything that isn't http(s):.
-              const rawImageUrl = ogI[1].trim();
+              const rawImageUrl = ogI[1].trim().replace(/&amp;/gi, "&");
               try {
                 const imageUrlParsed = new URL(rawImageUrl, finalUrl || targetUrl); // resolve relative URLs against final post-redirect URL
                 // S04-H3: returning imageUrlParsed.href directly is what leaked
@@ -4335,7 +4373,7 @@ const server = http.createServer((req, res) => {
         // real signal in error noise. Kept generous: the legitimate client
         // retries with exponential backoff from 30 s.
         const clientIp = getClientIp(req);
-        if (!checkIpRateLimit(clientIp)) {
+        if (!checkBucketRateLimit(duressLockIpHits, clientIp, DURESS_IP_MAX_HITS)) {
           console.warn(`[duress-lock] IP rate limit hit ip=${ipTag(clientIp)}`);
           res.writeHead(429, { "Content-Type": "text/plain" });
           res.end("Too many requests");
@@ -4434,6 +4472,12 @@ const server = http.createServer((req, res) => {
   // session cookie, so the admin API can authenticate normal same-origin
   // requests without exposing the token to page JavaScript.
   if (req.method === "POST" && requestPath === "/admin/login") {
+    if (String(req.headers["sec-fetch-site"] || "").toLowerCase() === "cross-site") {
+      auditAdminEvent("admin_login_blocked_cross_site", req, { path: "/admin/login" });
+      res.writeHead(403, { "Content-Type": "text/plain", "Cache-Control": "no-store" });
+      res.end("Cross-site request rejected");
+      return;
+    }
     collectBody(req, res, async (body) => {
       const params = new URLSearchParams(body);
       const supplied = (params.get("token") || "").trim();
@@ -4557,6 +4601,12 @@ const server = http.createServer((req, res) => {
   // logout. The local browser cookie is cleared even when Firestore is down;
   // the 503 makes clear that a copied cookie may not have been revoked yet.
   if (req.method === "POST" && requestPath === "/admin/logout") {
+    if (String(req.headers["sec-fetch-site"] || "").toLowerCase() === "cross-site") {
+      auditAdminEvent("admin_logout_blocked_cross_site", req, { path: "/admin/logout" });
+      res.writeHead(403, { "Content-Type": "text/plain", "Cache-Control": "no-store" });
+      res.end("Cross-site request rejected");
+      return;
+    }
     (async () => {
       const sessionId = getCookie(req, "duoshield_admin_session");
       let revokeSucceeded = !sessionId;

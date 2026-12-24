@@ -688,7 +688,12 @@ async function getB2TotalBytes(b2, env) {
     for (const m of xml.matchAll(/<Size>(\d+)<\/Size>/g)) {
       total += safeInt(m[1]);
     }
+    const isTruncated = /<IsTruncated>\s*true\s*<\/IsTruncated>/i.test(xml);
     const rawToken = xml.match(/<NextContinuationToken>([^<]+)<\/NextContinuationToken>/)?.[1] ?? '';
+    if (isTruncated && !rawToken) {
+      console.error('B2 ListObjectsV2 truncated without NextContinuationToken');
+      return null;
+    }
     continuationToken = rawToken
       .replace(/&amp;/g, '&')
       .replace(/&lt;/g, '<')
@@ -807,7 +812,7 @@ export default {
         return respond({ error: 'Missing or invalid action' }, 400);
       }
 
-      const id = env.ADMIN_LOCKOUT_DO.idFromName(key);
+      const id = env.ADMIN_LOCKOUT_DO.idFromName(`lockout:${key}`);
       const stub = env.ADMIN_LOCKOUT_DO.get(id);
       const doResponse = await stub.fetch('https://admin-lockout.internal/', {
         method: 'POST',
@@ -924,7 +929,17 @@ export default {
       // Optimistic pre-check using the client-supplied Content-Length.
       // A spoofed or absent header is caught after the upload via R2 HEAD —
       // see the post-put size verification below.
-      const declaredBytes = safeInt(request.headers.get('Content-Length'));
+      const rawContentLength = request.headers.get('Content-Length');
+      let declaredBytes = 0;
+      if (rawContentLength !== null && rawContentLength.trim() !== '') {
+        if (!/^\d+$/.test(rawContentLength.trim())) {
+          return respond({ error: 'Invalid Content-Length header' }, 400);
+        }
+        declaredBytes = Number(rawContentLength.trim());
+        if (!Number.isSafeInteger(declaredBytes) || declaredBytes < 0) {
+          return respond({ error: 'Invalid Content-Length header' }, 400);
+        }
+      }
 
       if (declaredBytes > maxFileSize(env)) {
         return respond({ error: `File too large (max ${maxFileSize(env) / 1_048_576} MB)` }, 413);
@@ -999,7 +1014,7 @@ export default {
       // HEAD the object to get the real stored byte count.
       // This is the only source of truth — the client header is not trusted.
       const meta        = await env.HOT_BUCKET.head(key);
-      const actualBytes = meta?.size ?? declaredBytes;
+      const actualBytes = meta?.size ?? Math.max(0, declaredBytes);
 
       // Post-upload size guard: catches missing or lying Content-Length headers.
       if (actualBytes > maxFileSize(env)) {
@@ -1071,7 +1086,7 @@ export default {
       //
       // Residual limitation, not fixed here (documented, not hidden): this
       // is still the same best-effort, non-atomic counter model as the rest
-      // of this file (no Durable Objects on this project — see S03-I2).
+      // of this file's KV-backed storage byte counters.
       // Two concurrent overwrites of the same key can still race between
       // the HEAD above and either write landing — the bound on that race is
       // the same one `adjustR2`'s own comment already describes for
@@ -1430,9 +1445,7 @@ export default {
         const r2Obj = await env.HOT_BUCKET.get(obj.key);
         if (!r2Obj) continue; // concurrently deleted — skip
 
-        const contentType = r2Obj.httpMetadata?.contentType
-          || obj.httpMetadata?.contentType
-          || 'application/octet-stream';
+        const contentType = contentTypeForKey(obj.key);
 
         // Buffer to memory so we can supply Content-Length to B2.
         // B2's S3-compatible API returns 411 Length Required without it.
