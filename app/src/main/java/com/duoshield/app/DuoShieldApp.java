@@ -63,9 +63,7 @@ public class DuoShieldApp extends Application implements Configuration.Provider 
         // ── S10-N1: App Check provider registration ────────────────────────────
         // Registers the attestation provider that lets Firestore/Storage tell a
         // genuine build of this app apart from a scripted client presenting a
-        // valid Firebase Auth session (audit/SESSION-10-SYNTHESIS.md §S10-N1 —
-        // grepping the whole repo for "appcheck"/"App Check" previously returned
-        // nothing at all). Must run before FirebaseApp.getInstance() is used by
+        // valid Firebase Auth session (S10-N1). Must run before FirebaseApp.getInstance() is used by
         // any other Firebase SDK call in this method (Firestore settings, below),
         // because the attestation provider has to be installed before the first
         // App Check token is requested — installing it later can race the first

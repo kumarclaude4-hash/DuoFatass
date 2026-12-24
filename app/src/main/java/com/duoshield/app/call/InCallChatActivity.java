@@ -161,7 +161,7 @@ public class InCallChatActivity extends AppCompatActivity {
         isVideo     = getIntent().getBooleanExtra(EXTRA_IS_VIDEO, false);
         if (partnerName == null) partnerName = "Unknown";
 
-        if (callId == null || myUid == null) {
+        if (TextUtils.isEmpty(callId) || TextUtils.isEmpty(myUid)) {
             Log.e(TAG, "Missing callId or myUid — closing in-call chat");
             finish();
             return;
@@ -490,6 +490,7 @@ public class InCallChatActivity extends AppCompatActivity {
                         dragged[0] = true;
                     }
                     if (dragged[0]) {
+                        if (!(v.getParent() instanceof View)) return true;
                         View parent = (View) v.getParent();
                         float pad = 8f * getResources().getDisplayMetrics().density;
                         float maxX = Math.max(pad, parent.getWidth() - v.getWidth() - pad);

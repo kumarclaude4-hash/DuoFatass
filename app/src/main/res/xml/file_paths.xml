@@ -6,11 +6,10 @@
     call sites) and an unscoped files-path root that is also never passed to
     FileProvider (getFilesDir() is only used for the local avatar copy and
     B2StorageHelper's disk cache — see util/SharedCacheDir.java for the full
-    audit). The only files ever shared via FileProvider live under
-    getCacheDir()/shared/ (see util/SharedCacheDir.java), so that is now the
-    only declared root. A Uri grant for any shared file is scoped to
-    "shared/" only, not the rest of the cache directory (which also holds
-    the plaintext Glide disk cache — S08-H3).
+    audit). Shared media files live under getCacheDir()/shared/ (see
+    util/SharedCacheDir.java) and in-app APK updates live under
+    getFilesDir()/updates/. Each root is scoped narrowly so a Uri grant
+    never exposes the rest of cache or files storage.
 -->
 <paths>
     <cache-path name="shared" path="shared/" />

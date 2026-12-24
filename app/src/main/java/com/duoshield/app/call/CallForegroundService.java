@@ -202,9 +202,7 @@ public class CallForegroundService extends Service {
     }
 
     private Notification buildNotification(String partnerName, String callId, boolean isVideo, boolean isMuted) {
-        int piFlags = Build.VERSION.SDK_INT >= Build.VERSION_CODES.M
-                ? PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE
-                : PendingIntent.FLAG_UPDATE_CURRENT;
+        int piFlags = PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE;
 
         // Tap notification → bring CallActivity to foreground
         Intent openIntent = new Intent(this, CallActivity.class);

@@ -1,8 +1,7 @@
 // ── AdminLockoutCounter: atomic admin brute-force lockout counter ───────────
 //
 // WHY THIS EXISTS (follow-up to the 2026-08-14 Upstash → Cloudflare KV
-// migration; see server/lib/adminLockoutStore.js's "MIGRATION" note and
-// BUG_TRACKER.md's S04-L3 row for the full history)
+// migration; see server/lib/adminLockoutStore.js for the full history)
 //
 // The first Cloudflare KV version of this counter used a plain
 // GET → increment → PUT against KV's REST API, which has no INCR/CAS

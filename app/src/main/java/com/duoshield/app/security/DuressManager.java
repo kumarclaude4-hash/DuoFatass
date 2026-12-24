@@ -1110,15 +1110,6 @@ public class DuressManager {
         }
     }
 
-    private static void deleteDir(java.io.File dir) {
-        if (dir == null) return;
-        java.io.File[] files = dir.listFiles();
-        if (files != null) for (java.io.File f : files) {
-            if (f.isDirectory()) deleteDir(f);
-            else f.delete();
-        }
-    }
-
     private static boolean constantTimeEquals(byte[] a, byte[] b) {
         if (a.length != b.length) return false;
         int result = 0;

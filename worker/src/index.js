@@ -421,12 +421,9 @@ async function verifyMediaToken(request, env, key) {
 // used in KV the first time it is actually consumed closes the replay window
 // without touching the read/write paths at all.
 //
-// Same best-effort characteristics as the rest of this file's KV-backed
-// counters (no Durable Objects on this project — see S03-I2): without
-// `RATE_KV` configured there is no way to remember a used token at all, so
-// this degrades to "not enforced" rather than failing closed. That mirrors
-// every other KV-gated control here (rate limiting, quotas) and is a known,
-// documented limitation of the dev/no-KV configuration, not a silent gap.
+// Fail-closed replay protection: DELETE is irreversible, so if `RATE_KV`
+// is unconfigured or errors, `isTokenAlreadyUsed` throws and rejects the
+// request rather than allowing a delete token to be replayed.
 async function isTokenAlreadyUsed(env, jti) {
   if (!env.RATE_KV || !jti) {
     // DELETE is irreversible. If the replay store is unavailable, fail closed

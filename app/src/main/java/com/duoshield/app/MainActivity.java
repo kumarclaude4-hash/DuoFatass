@@ -17,9 +17,7 @@ import com.duoshield.app.crypto.signal.SignalKeyManager;
 import com.duoshield.app.notifications.NotificationHelper;
 
 import com.duoshield.app.security.PendingLockStore;
-import com.duoshield.app.util.AppLockManager;
 import com.duoshield.app.util.FcmTokenHelper;
-import com.duoshield.app.util.FirebaseCostGuard;
 import com.duoshield.app.util.PinManager;
 import com.duoshield.app.ConversationListActivity;
 import com.duoshield.app.ui.AddContactActivity;
@@ -28,10 +26,6 @@ import com.duoshield.app.ui.ForcedPrimaryPinRotationActivity;
 import com.duoshield.app.ui.SetupPinActivity;
 import com.google.firebase.auth.FirebaseAuth;
 import com.google.firebase.auth.FirebaseUser;
-import com.google.firebase.firestore.FirebaseFirestore;
-import com.google.firebase.firestore.SetOptions;
-import com.google.firebase.messaging.FirebaseMessaging;
-import java.util.Collections;
 
 public class MainActivity extends AppCompatActivity {
 

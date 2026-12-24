@@ -31,7 +31,6 @@ import com.duoshield.app.ui.ConversationAdapter;
 import com.duoshield.app.ui.CreateGroupActivity;
 import com.duoshield.app.ui.SeedPhraseDisplayActivity;
 
-import com.duoshield.app.backup.BackupManager;
 import com.duoshield.app.backup.BackupScheduler;
 import com.duoshield.app.util.AppLockManager;
 import com.duoshield.app.util.ContactBackupHelper;

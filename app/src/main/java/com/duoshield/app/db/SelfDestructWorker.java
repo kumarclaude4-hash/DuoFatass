@@ -8,7 +8,6 @@ import androidx.annotation.NonNull;
 import androidx.work.Worker;
 import androidx.work.WorkerParameters;
 
-import com.duoshield.app.security.PinKeyGate;
 import com.duoshield.app.security.SessionKeyHolder;
 import com.duoshield.app.util.B2StorageHelper;
 import com.duoshield.app.util.FirebaseCostGuard;

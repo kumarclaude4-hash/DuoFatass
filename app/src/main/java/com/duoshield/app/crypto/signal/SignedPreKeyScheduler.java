@@ -2,7 +2,9 @@ package com.duoshield.app.crypto.signal;
 
 import android.content.Context;
 
+import androidx.work.Constraints;
 import androidx.work.ExistingPeriodicWorkPolicy;
+import androidx.work.NetworkType;
 import androidx.work.PeriodicWorkRequest;
 import androidx.work.WorkManager;
 
@@ -33,8 +35,12 @@ public final class SignedPreKeyScheduler {
      * @param ctx Application context.
      */
     public static void schedule(Context ctx) {
+        Constraints constraints = new Constraints.Builder()
+                .setRequiredNetworkType(NetworkType.CONNECTED)
+                .build();
         PeriodicWorkRequest req = new PeriodicWorkRequest.Builder(
                 SignedPreKeyRotationWorker.class, 1, TimeUnit.DAYS)
+                .setConstraints(constraints)
                 .build();
         WorkManager.getInstance(ctx.getApplicationContext())
                 .enqueueUniquePeriodicWork(

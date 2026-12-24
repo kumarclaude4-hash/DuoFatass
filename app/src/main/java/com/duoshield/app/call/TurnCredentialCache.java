@@ -117,7 +117,6 @@ public class TurnCredentialCache {
         if (prefs != null) saveToPrefs();
     }
 
-    /** Returns true if credentials are present and younger than {@link #TTL_MS}. */
     /** Wipes in-memory and on-disk cached TURN credentials (e.g. on sign-out or wipe). */
     public static synchronized void clear(Context context) {
         TurnCredentialCache cache = get();
