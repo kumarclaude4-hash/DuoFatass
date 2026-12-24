@@ -253,7 +253,7 @@ public class SecurePrefs {
                 // A failed attempt can leave a half-created alias behind, which would
                 // then poison tier 2. Only clear the shared master key alias when
                 // opening the primary file; never destroy it for secondary files.
-                if (PREFS_FILE.equals(fileName)) {
+                if (FILE_NAME.equals(fileName)) {
                     deleteMasterKeyAlias("post-StrongBox-failure");
                 }
             }
@@ -274,7 +274,7 @@ public class SecurePrefs {
 
         // ── Tier 3: delete corrupted alias + retry (primary file only) ────────
         try {
-            if (PREFS_FILE.equals(fileName)) {
+            if (FILE_NAME.equals(fileName)) {
                 deleteMasterKeyAlias("corrupted-alias-recovery");
             }
             SharedPreferences sp = buildWithExplicitSpec(appCtx, fileName, false);
