@@ -78,7 +78,9 @@ public class ContactDetailActivity extends BaseActivity {
         TextView tvUid     = findViewById(R.id.tvContactUid);
 
         tvName.setText(partnerName);
-        tvInitial.setText(partnerName.substring(0, 1).toUpperCase(Locale.US));
+        String initial = (partnerName != null && !partnerName.isEmpty())
+                ? partnerName.substring(0, 1).toUpperCase(Locale.US) : "?";
+        tvInitial.setText(initial);
         tvUid.setText(partnerUid != null ? partnerUid : "");
 
         // Chat button

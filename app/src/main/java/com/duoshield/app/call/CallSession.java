@@ -107,6 +107,7 @@ public final class CallSession {
 
     private volatile UiHooks ui;
     private volatile boolean muted;
+    private volatile boolean focusMuted;
     private volatile boolean cameraOff;
     private volatile boolean remoteCameraOff;
     /** Speaker was the user's choice before a wired headset took over (restored on unplug). */
@@ -153,7 +154,7 @@ public final class CallSession {
 
     public String  callId()        { return callId; }
     public boolean isVideo()       { return video; }
-    public boolean isMuted()           { return muted; }
+    public boolean isMuted()           { return muted || focusMuted; }
     public boolean isCameraOff()       { return cameraOff; }
     public boolean isRemoteCameraOff() { return remoteCameraOff; }
     public boolean wasConnected()  { return wasConnected; }
@@ -196,6 +197,7 @@ public final class CallSession {
 
     public void setMuted(boolean m) {
         muted = m;
+        focusMuted = false;
         manager.setMuted(m);
         CallForegroundService.refresh(appCtx);
         UiHooks u = ui;
@@ -203,7 +205,7 @@ public final class CallSession {
     }
 
     public void toggleMute() {
-        setMuted(!muted);
+        setMuted(!isMuted());
     }
 
     // ── Audio ─────────────────────────────────────────────────────────────────
@@ -243,15 +245,18 @@ public final class CallSession {
                     // user may come back. GAIN restores the user's own mute choice.
                     if (change == AudioManager.AUDIOFOCUS_LOSS_TRANSIENT
                             || change == AudioManager.AUDIOFOCUS_LOSS) {
+                        focusMuted = true;
                         manager.setMuted(true);
                         CallForegroundService.refresh(appCtx);
                         UiHooks u = ui;
                         if (u != null) main.post(() -> u.onMuteChanged(true));
                     } else if (change == AudioManager.AUDIOFOCUS_GAIN) {
-                        manager.setMuted(muted);
+                        focusMuted = false;
+                        boolean effective = muted;
+                        manager.setMuted(effective);
                         CallForegroundService.refresh(appCtx);
                         UiHooks u = ui;
-                        if (u != null) main.post(() -> u.onMuteChanged(muted));
+                        if (u != null) main.post(() -> u.onMuteChanged(effective));
                     }
                 })
                 .build();

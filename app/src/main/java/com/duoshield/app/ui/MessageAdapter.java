@@ -958,6 +958,7 @@ public class MessageAdapter extends RecyclerView.Adapter<RecyclerView.ViewHolder
             h.cardCopyBtn.setEnabled(true);
             final String docUrl = msg.getMediaUrl();
             final String docKey = msg.getMediaKey();
+            h.cardCopyBtn.setTag(docUrl);
             h.cardCopyBtn.setOnClickListener(v -> {
                 if (docUrl == null || docUrl.isEmpty()) {
                     Toast.makeText(ctx, "Document not available.", Toast.LENGTH_SHORT).show();
@@ -967,12 +968,15 @@ public class MessageAdapter extends RecyclerView.Adapter<RecyclerView.ViewHolder
                 h.cardCopyBtn.setText("Loading\u2026");
                 com.duoshield.app.util.SecureShareHelper.openDocument(
                         ctx, docUrl, docKey, docName, docMime, () -> {
-                            h.cardCopyBtn.setEnabled(true);
-                            h.cardCopyBtn.setText("Open");
+                            if (docUrl.equals(h.cardCopyBtn.getTag())) {
+                                h.cardCopyBtn.setEnabled(true);
+                                h.cardCopyBtn.setText("Open");
+                            }
                         });
             });
 
         } else if ("contact_card".equals(type)) {
+            h.cardCopyBtn.setTag(null);
             h.contactCardContainer.setVisibility(View.VISIBLE);
             String[] p = (msg.getText() != null ? msg.getText() : "").split("\\|", 2);
             h.cardName.setText(p.length > 0 ? p[0] : "DuoShield User");
@@ -1267,9 +1271,13 @@ public class MessageAdapter extends RecyclerView.Adapter<RecyclerView.ViewHolder
                 final ImageView slot = slots[i];
                 slot.setTag(url);
 
-                if (i == 3 && count > 4 && h.tvGridMore != null) {
-                    h.tvGridMore.setText("+" + (count - 4));
-                    h.tvGridMore.setVisibility(View.VISIBLE);
+                if (i == 3 && h.tvGridMore != null) {
+                    if (count > 4) {
+                        h.tvGridMore.setText("+" + (count - 4));
+                        h.tvGridMore.setVisibility(View.VISIBLE);
+                    } else {
+                        h.tvGridMore.setVisibility(View.GONE);
+                    }
                 }
 
                 if (url == null) continue;

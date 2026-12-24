@@ -165,6 +165,9 @@ public class TempFileCleaner extends Worker {
             // files (they share the vid_ prefix), so no separate rule is needed.
             || (name.startsWith("vid_")             && name.endsWith(".mp4"))
             || (name.startsWith("share_")           && name.endsWith(".jpg"))
+            || (name.startsWith("share_")           && name.endsWith(".mp4"))
+            || (name.startsWith("tc_")              && name.endsWith(".mp4"))
+            || name.startsWith("doc_")
             // S08-H3: plaintext camera captures handed to the camera app via
             // FileProvider — DuoShield never deletes these itself, so they
             // persist in the cache until swept here. "cam_" is 1:1 chat,

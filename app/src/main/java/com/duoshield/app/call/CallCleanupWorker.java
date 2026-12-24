@@ -114,6 +114,7 @@ public class CallCleanupWorker extends Worker {
         // deleting the parent doc so Firestore participant rules still authorise them.
         String[] subcollections = {"callerCandidates", "calleeCandidates", "chat"};
         java.util.List<com.google.android.gms.tasks.Task<?>> subDeletes = new java.util.ArrayList<>();
+        boolean allSubsCleaned = true;
         for (String sub : subcollections) {
             try {
                 com.google.firebase.firestore.QuerySnapshot snap = Tasks.await(
@@ -125,15 +126,29 @@ public class CallCleanupWorker extends Worker {
             } catch (InterruptedException ie) {
                 Thread.currentThread().interrupt();
                 return;
-            } catch (Exception ignored) { }
+            } catch (Exception ignored) {
+                allSubsCleaned = false;
+            }
         }
         if (!subDeletes.isEmpty()) {
             try {
-                Tasks.await(Tasks.whenAllComplete(subDeletes), 30, TimeUnit.SECONDS);
+                java.util.List<com.google.android.gms.tasks.Task<?>> completed =
+                        Tasks.await(Tasks.whenAllComplete(subDeletes), 30, TimeUnit.SECONDS);
+                for (com.google.android.gms.tasks.Task<?> t : completed) {
+                    if (!t.isSuccessful()) {
+                        allSubsCleaned = false;
+                        break;
+                    }
+                }
             } catch (InterruptedException ie) {
                 Thread.currentThread().interrupt();
                 return;
-            } catch (Exception ignored) { }
+            } catch (Exception ignored) {
+                allSubsCleaned = false;
+            }
+        }
+        if (!allSubsCleaned) {
+            return;
         }
         try {
             Tasks.await(db.collection("calls").document(callId).delete(), 30, TimeUnit.SECONDS);

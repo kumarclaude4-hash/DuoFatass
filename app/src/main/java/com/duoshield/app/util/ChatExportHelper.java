@@ -149,63 +149,68 @@ public final class ChatExportHelper {
         deleteRecursive(workDir);
         if (!workDir.mkdirs()) throw new IOException("Could not create export working directory");
 
-        progress.update("Writing transcript…", 0, 0);
-        writeTranscript(new File(workDir, "Chat.txt"), msgs, senderLabel);
-
         int saved = 0, failed = 0;
-        if (includeMedia) {
-            int total = msgs.size();
-            int idx = 0;
-            for (Message m : msgs) {
-                idx++;
-                progress.update("Exporting media — message " + idx + " of " + total
-                    + " (" + saved + " saved" + (failed > 0 ? ", " + failed + " failed" : "") + ")",
-                    idx, total);
+        File zipFile;
+        try {
+            progress.update("Writing transcript…", 0, 0);
+            writeTranscript(new File(workDir, "Chat.txt"), msgs, senderLabel);
 
-                if (m.isDeleted()) continue;
-                String sender = senderLabel.get(m.getSender());
-                if (sender == null) sender = sanitize(shortUid(m.getSender()));
-                String type = m.getMediaType();
+            if (includeMedia) {
+                int total = msgs.size();
+                int idx = 0;
+                for (Message m : msgs) {
+                    idx++;
+                    progress.update("Exporting media — message " + idx + " of " + total
+                        + " (" + saved + " saved" + (failed > 0 ? ", " + failed + " failed" : "") + ")",
+                        idx, total);
 
-                if ("album".equals(type) && m.getMediaItems() != null) {
-                    try {
-                        JSONArray arr = new JSONArray(m.getMediaItems());
-                        for (int i = 0; i < arr.length(); i++) {
-                            JSONObject item = arr.getJSONObject(i);
-                            String itemType = item.optString("type", "image");
-                            boolean isVideo = "video".equals(itemType);
-                            String category = isVideo ? "Videos" : "Photos";
-                            String ext = isVideo ? ".mp4" : ".jpg";
-                            boolean ok = saveMediaFile(workDir, category, sender,
-                                item.optString("path", null), item.optString("key", null),
-                                m.getId() + "_" + i + ext);
-                            if (ok) saved++; else failed++;
+                    if (m.isDeleted()) continue;
+                    String sender = senderLabel.get(m.getSender());
+                    if (sender == null) sender = sanitize(shortUid(m.getSender()));
+                    String type = m.getMediaType();
+
+                    if ("album".equals(type) && m.getMediaItems() != null) {
+                        try {
+                            JSONArray arr = new JSONArray(m.getMediaItems());
+                            for (int i = 0; i < arr.length(); i++) {
+                                JSONObject item = arr.getJSONObject(i);
+                                String itemType = item.optString("type", "image");
+                                boolean isVideo = "video".equals(itemType);
+                                String category = isVideo ? "Videos" : "Photos";
+                                String ext = isVideo ? ".mp4" : ".jpg";
+                                boolean ok = saveMediaFile(workDir, category, sender,
+                                    item.optString("path", null), item.optString("key", null),
+                                    m.getId() + "_" + i + ext,
+                                    isVideo && item.optBoolean("chunked", false));
+                                if (ok) saved++; else failed++;
+                            }
+                        } catch (Exception e) {
+                            Log.w(TAG, "album mediaItems parse failed for msg=" + com.duoshield.app.util.LogRedact.metadata(m.getId()) + " (" + com.duoshield.app.util.LogRedact.error(e) + ")");
+                            failed++;
                         }
-                    } catch (Exception e) {
-                        Log.w(TAG, "album mediaItems parse failed for msg=" + com.duoshield.app.util.LogRedact.metadata(m.getId()) + " (" + com.duoshield.app.util.LogRedact.error(e) + ")");
-                        failed++;
+                    } else if ("voice".equals(type)) {
+                        if (saveMediaFile(workDir, "Voice Messages", sender,
+                                m.getMediaUrl(), m.getMediaKey(), m.getId() + ".m4a", false)) saved++; else failed++;
+                    } else if ("image".equals(type)) {
+                        if (saveMediaFile(workDir, "Photos", sender,
+                                m.getMediaUrl(), m.getMediaKey(), m.getId() + ".jpg", false)) saved++; else failed++;
+                    } else if ("video".equals(type)) {
+                        if (saveMediaFile(workDir, "Videos", sender,
+                                m.getMediaUrl(), m.getMediaKey(), m.getId() + ".mp4", m.isChunked())) saved++; else failed++;
                     }
-                } else if ("voice".equals(type)) {
-                    if (saveMediaFile(workDir, "Voice Messages", sender,
-                            m.getMediaUrl(), m.getMediaKey(), m.getId() + ".m4a")) saved++; else failed++;
-                } else if ("image".equals(type)) {
-                    if (saveMediaFile(workDir, "Photos", sender,
-                            m.getMediaUrl(), m.getMediaKey(), m.getId() + ".jpg")) saved++; else failed++;
-                } else if ("video".equals(type)) {
-                    if (saveMediaFile(workDir, "Videos", sender,
-                            m.getMediaUrl(), m.getMediaKey(), m.getId() + ".mp4")) saved++; else failed++;
                 }
             }
-        }
 
-        progress.update("Compressing archive…", 0, 0);
-        // S08-M2: write into the FileProvider-scoped shared/export/ subdir
-        // rather than the cache root, so the grant issued by shareZip() below
-        // is not scoped to the whole cache directory.
-        File zipFile = new File(SharedCacheDir.export(ctx),
-                "DuoShield_Export_" + System.currentTimeMillis() + ".zip");
-        zipDirectory(workDir, zipFile, progress);
-        deleteRecursive(workDir);
+            progress.update("Compressing archive…", 0, 0);
+            // S08-M2: write into the FileProvider-scoped shared/export/ subdir
+            // rather than the cache root, so the grant issued by shareZip() below
+            // is not scoped to the whole cache directory.
+            zipFile = new File(SharedCacheDir.export(ctx),
+                    "DuoShield_Export_" + System.currentTimeMillis() + ".zip");
+            zipDirectory(workDir, zipFile, progress);
+        } finally {
+            deleteRecursive(workDir);
+        }
 
         progress.dismiss();
         int finalSaved = saved, finalFailed = failed;
@@ -298,7 +303,8 @@ public final class ChatExportHelper {
      * aborts the whole export.
      */
     private static boolean saveMediaFile(File workDir, String category, String sender,
-                                          String b2Path, String keyBase64, String fileName) {
+                                          String b2Path, String keyBase64, String fileName,
+                                          boolean chunked) {
         if (b2Path == null || b2Path.isEmpty() || !B2StorageHelper.isB2Path(b2Path)) return false;
         try {
             File dir = new File(new File(workDir, category), sender);
@@ -310,6 +316,8 @@ public final class ChatExportHelper {
                 try (FileOutputStream fos = new FileOutputStream(out)) {
                     fos.write(cached);
                 }
+            } else if (chunked) {
+                B2StorageHelper.downloadAndDecryptChunkedToFile(b2Path, keyBase64, out);
             } else {
                 B2StorageHelper.downloadAndDecryptToFile(b2Path, keyBase64, out);
             }

@@ -1177,6 +1177,7 @@ public class GroupChatActivity extends BaseActivity {
                         //noinspection ResultOfMethodCallIgnored
                         encTmp.delete();
                     }
+                    deleteGroupCacheTempFile(fileUri);
                 } else {
                     // ── In-memory path (images + small videos ≤ 50 MB) ───────────
                     byte[] plain = readGroupUriBytes(fileUri);
@@ -1220,17 +1221,23 @@ public class GroupChatActivity extends BaseActivity {
                         if (isFinishing() || isDestroyed()) return;
                         onGroupUploadComplete(storagePath, mediaType, mediaKey, sealedThumb);
                     });
+                    deleteGroupCacheTempFile(fileUri);
                 }
             } catch (Exception e) {
                 Log.e(TAG, "Group media upload failed (attempt " + retryCount + ")" + " (" + com.duoshield.app.util.LogRedact.error(e) + ")");
                 if (retryCount >= 3) {
+                    deleteGroupCacheTempFile(fileUri);
                     runOnUiThread(this::onGroupUploadFailed);
                     return;
                 }
                 long delayMs = (long) (1000 * Math.pow(2, retryCount));
-                new android.os.Handler(android.os.Looper.getMainLooper()).postDelayed(
-                        () -> uploadGroupMediaWithRetry(fileUri, mediaType, retryCount + 1),
-                        delayMs);
+                new android.os.Handler(android.os.Looper.getMainLooper()).postDelayed(() -> {
+                    if (!isFinishing() && !isDestroyed() && !executor.isShutdown()) {
+                        uploadGroupMediaWithRetry(fileUri, mediaType, retryCount + 1);
+                    } else {
+                        deleteGroupCacheTempFile(fileUri);
+                    }
+                }, delayMs);
             }
         });
     }
@@ -1245,6 +1252,14 @@ public class GroupChatActivity extends BaseActivity {
      *                    Rides inside the message document so every recipient's bubble
      *                    paints the instant the snapshot lands. {@code null} is fine.
      */
+    private void deleteGroupCacheTempFile(android.net.Uri fileUri) {
+        if (fileUri != null && "file".equals(fileUri.getScheme()) && fileUri.getPath() != null
+                && fileUri.getPath().startsWith(getCacheDir().getAbsolutePath())) {
+            //noinspection ResultOfMethodCallIgnored
+            new java.io.File(fileUri.getPath()).delete();
+        }
+    }
+
     private void sendGroupMediaMessage(String storagePath, String mediaType,
                                        String mediaKey, String caption, String sealedThumb) {
         if (groupKey == null) return;

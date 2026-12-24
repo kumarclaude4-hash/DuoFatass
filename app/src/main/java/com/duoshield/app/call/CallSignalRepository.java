@@ -288,35 +288,59 @@ public class CallSignalRepository {
     public void deleteCallDoc(String callId) {
         if (callId == null || callId.isEmpty()) return;
         String[] subcollections = {"callerCandidates", "calleeCandidates", "chat"};
-        List<Task<?>> subTasks = new ArrayList<>();
+        List<Task<Boolean>> subTasks = new ArrayList<>();
+        java.util.concurrent.atomic.AtomicBoolean allSubsCleaned =
+                new java.util.concurrent.atomic.AtomicBoolean(true);
         for (String sub : subcollections) {
             if (!quota.reserveRead(1)) {
                 Log.w(TAG, "Call cleanup deferred: local Firestore read budget exhausted");
+                allSubsCleaned.set(false);
                 continue;
             }
-            Task<?> t = db.collection(COLLECTION).document(callId).collection(sub).get()
+            Task<Boolean> t = db.collection(COLLECTION).document(callId).collection(sub).get()
                     .continueWithTask(getTask -> {
                         if (!getTask.isSuccessful() || getTask.getResult() == null) {
-                            return Tasks.forResult(null);
+                            allSubsCleaned.set(false);
+                            return Tasks.forResult(Boolean.FALSE);
                         }
                         com.google.firebase.firestore.QuerySnapshot snap = getTask.getResult();
                         if (snap.size() > 1) quota.recordReads(snap.size() - 1);
                         int deleteCount = snap.size();
-                        if (deleteCount == 0 || !quota.reserveDelete(deleteCount)) {
-                            if (deleteCount > 0) Log.w(TAG, "Call subcollection cleanup deferred by local delete budget");
-                            return Tasks.forResult(null);
+                        if (deleteCount == 0) {
+                            return Tasks.forResult(Boolean.TRUE);
+                        }
+                        if (!quota.reserveDelete(deleteCount)) {
+                            Log.w(TAG, "Call subcollection cleanup deferred by local delete budget");
+                            allSubsCleaned.set(false);
+                            return Tasks.forResult(Boolean.FALSE);
                         }
                         List<Task<Void>> deletes = new ArrayList<>(deleteCount);
                         for (com.google.firebase.firestore.DocumentSnapshot doc : snap.getDocuments()) {
                             deletes.add(doc.getReference().delete());
                         }
-                        return Tasks.whenAllComplete(deletes);
+                        return Tasks.whenAllComplete(deletes).continueWith(delAll -> {
+                            boolean ok = delAll.isSuccessful() && delAll.getResult() != null;
+                            if (ok) {
+                                for (Task<?> dt : delAll.getResult()) {
+                                    if (!dt.isSuccessful()) {
+                                        ok = false;
+                                        break;
+                                    }
+                                }
+                            }
+                            if (!ok) allSubsCleaned.set(false);
+                            return ok;
+                        });
                     });
             subTasks.add(t);
         }
-        // Delete the parent call document only after subcollection deletes finish so
-        // Firestore security rules can still resolve calls/{callId} for every subcollection.
+        // Delete the parent call document only after ALL subcollection deletes succeed so
+        // Firestore security rules can still resolve calls/{callId} on retry without orphaning.
         Tasks.whenAllComplete(subTasks).addOnCompleteListener(all -> {
+            if (!allSubsCleaned.get()) {
+                Log.w(TAG, "Call parent document retained because subcollection cleanup was incomplete");
+                return;
+            }
             if (quota.reserveDelete(1)) {
                 callRef(callId).delete()
                         .addOnFailureListener(e -> Log.w(TAG, "deleteCallDoc failed (non-fatal): " + com.duoshield.app.util.LogRedact.error(e)));

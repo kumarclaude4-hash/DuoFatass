@@ -2277,6 +2277,16 @@ public class CallActivity extends AppCompatActivity implements CallSession.UiHoo
      * keeps the process alive when the user presses Home during a call.
      */
     private void startForegroundCallService() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+            boolean hasMic = ContextCompat.checkSelfPermission(
+                    this, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED;
+            boolean hasCam = isVideo && ContextCompat.checkSelfPermission(
+                    this, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED;
+            if (!hasMic && !hasCam) {
+                Log.w(TAG, "Skipping foreground call service start — mic/camera permissions missing");
+                return;
+            }
+        }
         Intent svcIntent = new Intent(this, CallForegroundService.class);
         svcIntent.setAction(CallForegroundService.ACTION_START);
         svcIntent.putExtra(CallForegroundService.EXTRA_PARTNER_NAME, partnerName);
