@@ -415,8 +415,11 @@ public class SecurityFindingWiringTest {
                 db.contains("SQLite format 3"));
         assertTrue("AppDatabase must create secondary indices on fresh install",
                 db.contains("createSecondaryIndices(db)"));
+        int factoryAt = db.indexOf("new SupportFactory(passphrase)");
+        int openAt = db.indexOf("getWritableDatabase()", factoryAt);
+        int fillAt = db.indexOf("Arrays.fill(passphrase, (byte) 0)", factoryAt);
         assertTrue("AppDatabase must not zero SQLCipher passphrase before getWritableDatabase()",
-                !db.contains("Arrays.fill(passphrase, (byte) 0)"));
+                factoryAt >= 0 && openAt > factoryAt && (fillAt < 0 || fillAt > openAt));
 
         String msg = readProjectFile("app/src/main/java/com/duoshield/app/models/Message.java");
         assertTrue("Message.caption must be @NonNull to match MIGRATION_21_22",
