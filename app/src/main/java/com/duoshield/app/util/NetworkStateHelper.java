@@ -161,7 +161,7 @@ public class NetworkStateHelper {
             conn.setReadTimeout(PROBE_READ_TIMEOUT_MS);
             conn.setUseCaches(false);
             int code = conn.getResponseCode();
-            boolean reached = code < 500;
+            boolean reached = code >= 200 && code < 500;
             if (reached) markServerContact();
             else Log.d(TAG, "server probe reached a broken server: HTTP " + code);
             return reached;

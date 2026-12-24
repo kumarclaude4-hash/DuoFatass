@@ -463,21 +463,27 @@ public final class B2StorageHelper {
             IN_FLIGHT.put(b2Path, list);
         }
         MEDIA_POOL.execute(() -> {
+            byte[] raw = null;
+            Exception error = null;
+            try {
+                raw = downloadFile(b2Path);
+                cachePut(b2Path, raw);
+            } catch (Exception e) {
+                Log.e(TAG, "loadAvatarBytes failed: " + com.duoshield.app.util.LogRedact.metadata(b2Path) + " (" + com.duoshield.app.util.LogRedact.error(e) + ")");
+                error = e;
+            }
             List<MediaCallback> waiters;
             synchronized (IN_FLIGHT) { waiters = IN_FLIGHT.remove(b2Path); }
             if (waiters == null) return;
-            try {
-                byte[] raw = downloadFile(b2Path);
-                cachePut(b2Path, raw);
-                new Handler(Looper.getMainLooper()).post(() -> {
-                    for (MediaCallback c : waiters) c.onLoaded(raw);
-                });
-            } catch (Exception e) {
-                Log.e(TAG, "loadAvatarBytes failed: " + com.duoshield.app.util.LogRedact.metadata(b2Path) + " (" + com.duoshield.app.util.LogRedact.error(e) + ")");
-                new Handler(Looper.getMainLooper()).post(() -> {
-                    for (MediaCallback c : waiters) c.onError(e);
-                });
-            }
+            final byte[] finalRaw = raw;
+            final Exception finalError = error;
+            new Handler(Looper.getMainLooper()).post(() -> {
+                if (finalError != null) {
+                    for (MediaCallback c : waiters) c.onError(finalError);
+                } else {
+                    for (MediaCallback c : waiters) c.onLoaded(finalRaw);
+                }
+            });
         });
     }
 
@@ -780,22 +786,28 @@ public final class B2StorageHelper {
             IN_FLIGHT.put(b2Path, list);
         }
         MEDIA_POOL.execute(() -> {
+            byte[] plain = null;
+            Exception error = null;
+            try {
+                byte[] raw = downloadFile(b2Path);
+                plain = decryptAfterDownload(raw, keyBase64);
+                cachePut(b2Path, plain);
+            } catch (Exception e) {
+                Log.e(TAG, "loadMedia failed: " + com.duoshield.app.util.LogRedact.metadata(b2Path) + " (" + com.duoshield.app.util.LogRedact.error(e) + ")");
+                error = e;
+            }
             List<MediaCallback> waiters;
             synchronized (IN_FLIGHT) { waiters = IN_FLIGHT.remove(b2Path); }
             if (waiters == null) return;
-            try {
-                byte[] raw   = downloadFile(b2Path);
-                byte[] plain = decryptAfterDownload(raw, keyBase64);
-                cachePut(b2Path, plain);
-                new Handler(Looper.getMainLooper()).post(() -> {
-                    for (MediaCallback c : waiters) c.onLoaded(plain);
-                });
-            } catch (Exception e) {
-                Log.e(TAG, "loadMedia failed: " + com.duoshield.app.util.LogRedact.metadata(b2Path) + " (" + com.duoshield.app.util.LogRedact.error(e) + ")");
-                new Handler(Looper.getMainLooper()).post(() -> {
-                    for (MediaCallback c : waiters) c.onError(e);
-                });
-            }
+            final byte[] finalPlain = plain;
+            final Exception finalError = error;
+            new Handler(Looper.getMainLooper()).post(() -> {
+                if (finalError != null) {
+                    for (MediaCallback c : waiters) c.onError(finalError);
+                } else {
+                    for (MediaCallback c : waiters) c.onLoaded(finalPlain);
+                }
+            });
         });
     }
 
@@ -982,8 +994,14 @@ public final class B2StorageHelper {
                 }
             }
         }
+        clearMemoryCaches();
+    }
+
+    /** Evicts all in-memory decrypted media, thumbnails, and cached capability tokens. */
+    public static void clearMemoryCaches() {
         MEDIA_CACHE.evictAll();
         THUMB_CACHE.evictAll();
+        CAP_TOKEN_CACHE.clear();
     }
 
     // ── Delete ────────────────────────────────────────────────────────────────
@@ -2217,6 +2235,7 @@ public final class B2StorageHelper {
     private static final ConcurrentHashMap<String, CachedCapToken> CAP_TOKEN_CACHE =
             new ConcurrentHashMap<>();
     private static final long CAP_TOKEN_CACHE_MS = 5 * 60_000L;
+    private static final int  CAP_TOKEN_CACHE_MAX = 256;
 
     private static final class CachedCapToken {
         final String token;
@@ -2232,6 +2251,12 @@ public final class B2StorageHelper {
         long now = System.currentTimeMillis();
         if (hit != null && now - hit.cachedAtMs < CAP_TOKEN_CACHE_MS) return hit.token;
         String fresh = fetchMediaCapabilityToken(objectKey, op);
+        if (CAP_TOKEN_CACHE.size() >= CAP_TOKEN_CACHE_MAX) {
+            CAP_TOKEN_CACHE.entrySet().removeIf(e -> now - e.getValue().cachedAtMs >= CAP_TOKEN_CACHE_MS);
+            if (CAP_TOKEN_CACHE.size() >= CAP_TOKEN_CACHE_MAX) {
+                CAP_TOKEN_CACHE.clear();
+            }
+        }
         CAP_TOKEN_CACHE.put(cacheKey, new CachedCapToken(fresh, now));
         return fresh;
     }

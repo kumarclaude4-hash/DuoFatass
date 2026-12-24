@@ -850,7 +850,9 @@ public class MediaGalleryActivity extends BaseActivity {
     protected void onDestroy() {
         releaseActiveVideo();
         decodeExecutor.shutdownNow();
-        MediaGalleryItem.Store.clear(sessionToken);
+        if (!isChangingConfigurations()) {
+            MediaGalleryItem.Store.clear(sessionToken);
+        }
         super.onDestroy();
     }
 

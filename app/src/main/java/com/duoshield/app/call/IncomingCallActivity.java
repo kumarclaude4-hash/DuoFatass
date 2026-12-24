@@ -452,7 +452,9 @@ public class IncomingCallActivity extends AppCompatActivity {
         stopPulseAnimation();
         stopRinging();
         stopWatchingCallerCancel();
-        NotificationStyler.cancelIncomingCall(this, callId);
+        if (isFinishing()) {
+            NotificationStyler.cancelIncomingCall(this, callId);
+        }
         timeoutHandler.removeCallbacksAndMessages(null);
         historyExecutor.shutdown();
     }

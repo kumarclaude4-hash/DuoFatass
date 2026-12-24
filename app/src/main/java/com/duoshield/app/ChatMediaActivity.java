@@ -3570,12 +3570,8 @@ public class ChatMediaActivity extends BaseActivity {
                     } finally {
                         //noinspection ResultOfMethodCallIgnored
                         encTmp.delete();
-                        if ("file".equals(fileUri.getScheme()) && fileUri.getPath() != null
-                                && fileUri.getPath().startsWith(getCacheDir().getAbsolutePath())) {
-                            //noinspection ResultOfMethodCallIgnored
-                            new File(fileUri.getPath()).delete();
-                        }
                     }
+                    deleteCacheTempFile(fileUri);
                 } else {
                     // ── In-memory path (images + small videos ≤ 50 MB) ───────────
                     byte[] plain = readUriBytes(fileUri);
@@ -3619,11 +3615,13 @@ public class ChatMediaActivity extends BaseActivity {
                         sendMediaMessage(storagePath, mediaType, mediaKey, captionToSend,
                                 sealedThumb, false);
                     });
+                    deleteCacheTempFile(fileUri);
                 }
             } catch (Exception e) {
                 Log.e(TAG, "B2 media upload failed (attempt " + (retryCount + 1) + "/4): " + com.duoshield.app.util.LogRedact.error(e));
                 final String errMsg = e.getMessage();
                 if (retryCount >= 3) {
+                    deleteCacheTempFile(fileUri);
                     runOnUiThread(() -> {
                         if (isFinishing() || isDestroyed()) return;
                         hideUploadContainer();
@@ -3636,6 +3634,8 @@ public class ChatMediaActivity extends BaseActivity {
                 new Handler(Looper.getMainLooper()).postDelayed(() -> {
                     if (!isFinishing() && !isDestroyed() && !executor.isShutdown()) {
                         uploadMediaWithRetry(fileUri, mediaType, retryCount + 1);
+                    } else {
+                        deleteCacheTempFile(fileUri);
                     }
                 }, delayMs);
             }
@@ -3649,6 +3649,14 @@ public class ChatMediaActivity extends BaseActivity {
      * @param title  Short description of what failed (e.g. "Media upload failed.")
      * @param detail Raw exception message from B2StorageHelper — may be null.
      */
+    private void deleteCacheTempFile(Uri fileUri) {
+        if (fileUri != null && "file".equals(fileUri.getScheme()) && fileUri.getPath() != null
+                && fileUri.getPath().startsWith(getCacheDir().getAbsolutePath())) {
+            //noinspection ResultOfMethodCallIgnored
+            new File(fileUri.getPath()).delete();
+        }
+    }
+
     private void showB2ErrorDialog(String title, String detail) {
         if (isFinishing() || isDestroyed()) return;
         String advice;
@@ -4057,8 +4065,8 @@ public class ChatMediaActivity extends BaseActivity {
 
                 if (!FirebaseCostGuard.getInstance(ChatMediaActivity.this).reserveWrite(1)) {
                     m.setStatus("failed");
-                    adapter.updateMessage(msgId, msg -> msg.setStatus("failed"));
                     saveToRoom(m);
+                    runOnUiThread(() -> adapter.updateMessage(msgId, msg -> msg.setStatus("failed")));
                     return;
                 }
                 db.collection("chats").document(conversationId)
@@ -4079,10 +4087,12 @@ public class ChatMediaActivity extends BaseActivity {
             } catch (Exception e) {
                 Log.e(TAG, "Contact card encryption failed" + " (" + com.duoshield.app.util.LogRedact.error(e) + ")");
                 m.setStatus("failed");
-                adapter.updateMessage(msgId, msg -> msg.setStatus("failed"));
                 saveToRoom(m);
-                runOnUiThread(() -> Toast.makeText(ChatMediaActivity.this,
-                        "Failed to share contact. Tap to retry.", Toast.LENGTH_SHORT).show());
+                runOnUiThread(() -> {
+                    adapter.updateMessage(msgId, msg -> msg.setStatus("failed"));
+                    Toast.makeText(ChatMediaActivity.this,
+                            "Failed to share contact. Tap to retry.", Toast.LENGTH_SHORT).show();
+                });
             }
         });
     }

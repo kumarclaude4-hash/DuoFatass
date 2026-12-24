@@ -217,13 +217,13 @@ public class CallManager {
     /** Local caller ICE candidates gathered before createCallDoc commits to Firestore. */
     private final List<IceCandidate> pendingLocalCandidates = new ArrayList<>();
     private boolean callDocCreated = false;
-    private boolean remoteDescSet = false;
+    private volatile boolean remoteDescSet = false;
     /** Guards against double-processing an answer snapshot while the E2EE key resolves. */
     private volatile boolean answerProcessing = false;
     /** Wire SDP of the most-recently applied ICE-restart offer — prevents double-applying. */
-    private String lastRestartOfferSdp = null;
+    private volatile String lastRestartOfferSdp = null;
     /** Wire SDP of the most-recently applied answer — allows applying a fresh answer after ICE restart. */
-    private String lastAnswerSdp = null;
+    private volatile String lastAnswerSdp = null;
     /** Per-call 32-byte AES-256-GCM key for E2EE WebRTC SDP & ICE signaling (zeroized on cleanup). */
     private volatile byte[] signalingKey = null;
     private final Object signalingKeyLock = new Object();
@@ -499,9 +499,9 @@ public class CallManager {
     /** Thermal listener registered for proactive downgrades (API 29+). */
     private PowerManager.OnThermalStatusChangedListener thermalListener;
     /** framesEncoded counter from the last outbound-rtp stats snapshot (for FPS delta). */
-    private long lastFramesEncoded = -1L;
+    private volatile long lastFramesEncoded = -1L;
     /** Timestamp (ms) of the last outbound-rtp stats snapshot. */
-    private long lastFramesTs = -1L;
+    private volatile long lastFramesTs = -1L;
 
     public CallManager(Context context) {
         this.context = context.getApplicationContext();
@@ -1084,16 +1084,19 @@ public class CallManager {
             }
             answerProcessing = true;
             withSignalingKey(key -> {
-                answerProcessing = false;
                 PeerConnection curPc = peerConnection;
                 if (curPc == null || cleanedUp || currentState == CallState.ENDED
-                        || currentState == CallState.FAILED) return;
+                        || currentState == CallState.FAILED) {
+                    answerProcessing = false;
+                    return;
+                }
                 String plainAnswer;
                 try {
                     plainAnswer = CallSignalingCrypto.decrypt(
                             key, callId, callerUid(), calleeUid(),
                             CallSignalingCrypto.ROLE_ANSWER, wireSdp);
                 } catch (Exception ex) {
+                    answerProcessing = false;
                     Log.e(TAG, "SDP answer decryption failed ("
                             + com.duoshield.app.util.LogRedact.error(ex) + ")");
                     failSignalingCrypto("Call encryption verification failed");
@@ -1107,10 +1110,12 @@ public class CallManager {
                     @Override public void onSetSuccess() {
                         lastAnswerSdp = wireSdp;
                         remoteDescSet = true;
+                        answerProcessing = false;
                         drainPendingCandidates();
                     }
                     @Override public void onCreateFailure(String s) {}
                     @Override public void onSetFailure(String s) {
+                        answerProcessing = false;
                         Log.e(TAG, "setRemoteDescription (answer) failed");
                     }
                 }, remoteSdp);
@@ -1878,8 +1883,12 @@ public class CallManager {
             return;
         }
         boolean startResolve;
+        boolean wasCleanedUp = false;
         synchronized (signalingKeyLock) {
-            if (signalingKey != null) {
+            if (cleanedUp) {
+                wasCleanedUp = true;
+                startResolve = false;
+            } else if (signalingKey != null) {
                 cached = signalingKey;
                 startResolve = false;
             } else {
@@ -1887,6 +1896,10 @@ public class CallManager {
                 startResolve = !signalingKeyResolving;
                 signalingKeyResolving = true;
             }
+        }
+        if (wasCleanedUp) {
+            onUnavailable.run();
+            return;
         }
         if (cached != null) {
             onReady.accept(cached);

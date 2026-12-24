@@ -129,8 +129,11 @@ public abstract class SwipeToReplyCallback
             c.restore();
 
             if (!triggered && dX > itemView.getWidth() * TRIGGER_FRACTION) {
-                triggered = true;
-                onSwipeTriggered(vh.getAdapterPosition());
+                int pos = vh.getAdapterPosition();
+                if (pos != RecyclerView.NO_POSITION) {
+                    triggered = true;
+                    onSwipeTriggered(pos);
+                }
             }
         }
         super.onChildDraw(c, rv, vh, drawDX, dY, state, active);

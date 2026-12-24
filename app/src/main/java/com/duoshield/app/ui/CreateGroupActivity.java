@@ -327,7 +327,7 @@ public class CreateGroupActivity extends BaseActivity {
         List<Contact> getSelected() {
             List<Contact> out = new ArrayList<>();
             for (int i : selected) {
-                if (i < items.size()) out.add(items.get(i));
+                if (i >= 0 && i < items.size()) out.add(items.get(i));
             }
             return out;
         }
@@ -345,16 +345,20 @@ public class CreateGroupActivity extends BaseActivity {
             String  name = c.displayName != null ? c.displayName : "Unknown";
 
             h.name.setText(name);
-            h.uid.setText(c.uid.length() > 12 ? c.uid.substring(0, 12) + "…" : c.uid);
+            String uidStr = c.uid != null ? c.uid : "";
+            h.uid.setText(uidStr.length() > 12 ? uidStr.substring(0, 12) + "…" : uidStr);
             h.checkBox.setChecked(chk);
 
             String initial = name.isEmpty() ? "?" : String.valueOf(name.charAt(0)).toUpperCase();
             h.initial.setText(initial);
-            int color = COLORS[Math.abs(name.hashCode()) % COLORS.length];
-            h.initial.getBackground().setTint(color);
+            int color = COLORS[Math.floorMod(name.hashCode(), COLORS.length)];
+            if (h.initial.getBackground() != null) {
+                h.initial.getBackground().mutate().setTint(color);
+            }
 
             h.itemView.setOnClickListener(v -> {
                 int p = h.getAdapterPosition();
+                if (p == RecyclerView.NO_POSITION) return;
                 if (selected.contains(p)) selected.remove(p);
                 else selected.add(p);
                 notifyItemChanged(p);

@@ -238,6 +238,10 @@ public class WipeHelper {
             Log.w(TAG, "Failed to clear updates/notifications during wipe (non-fatal): " + com.duoshield.app.util.LogRedact.error(e));
         }
         try {
+            B2StorageHelper.clearMemoryCaches();
+            LinkPreviewFetcher.clearCache();
+        } catch (Exception ignored) {}
+        try {
             deleteDir(appCtx.getCacheDir());
         } catch (Exception ignored) {}
     }
