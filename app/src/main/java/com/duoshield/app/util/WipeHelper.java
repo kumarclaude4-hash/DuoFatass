@@ -191,6 +191,7 @@ public class WipeHelper {
         try {
             androidx.work.WorkManager wm = androidx.work.WorkManager.getInstance(appCtx);
             wm.cancelUniqueWork("duoshield-message-outbox");
+            wm.cancelUniqueWork(MediaUploadWorker.UNIQUE_WORK);
             wm.cancelAllWorkByTag("b2_cleanup");
             wm.cancelUniqueWork("SignalSignedPreKeyRotation");
             wm.cancelUniqueWork("call_cleanup_periodic");

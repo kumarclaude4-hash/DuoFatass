@@ -13,6 +13,7 @@ import com.duoshield.app.models.GroupMember;
 import com.duoshield.app.models.Message;
 import com.duoshield.app.models.SignalSessionRecord;
 import com.duoshield.app.models.OutboxMessage;
+import com.duoshield.app.models.PendingMediaUpload;
 import com.duoshield.app.db.CallRecord;
 import net.sqlcipher.database.SQLiteDatabase;
 import net.sqlcipher.database.SupportFactory;
@@ -20,9 +21,10 @@ import net.sqlcipher.database.SupportFactory;
 @Database(
     entities = {
         Message.class, SignalSessionRecord.class, OutboxMessage.class,
+        PendingMediaUpload.class,
         Contact.class, Group.class, GroupMember.class, CallRecord.class
     },
-    version = 30
+    version = 31
 )
 public abstract class AppDatabase extends RoomDatabase {
 
@@ -30,6 +32,7 @@ public abstract class AppDatabase extends RoomDatabase {
 
     public abstract MessageDao      messageDao();
     public abstract OutboxDao       outboxDao();
+    public abstract PendingMediaUploadDao pendingMediaUploadDao();
     public abstract SignalSessionDao signalSessionDao();
     public abstract ContactDao      contactDao();
     public abstract GroupDao        groupDao();
@@ -143,7 +146,7 @@ public abstract class AppDatabase extends RoomDatabase {
                 MIGRATION_16_17, MIGRATION_17_18, MIGRATION_18_19,
                 MIGRATION_19_20, MIGRATION_20_21, MIGRATION_21_22,
                 MIGRATION_22_23, MIGRATION_23_24, MIGRATION_24_25, MIGRATION_25_26,                 MIGRATION_26_27,
-                MIGRATION_27_28, MIGRATION_28_29, MIGRATION_29_30)
+                MIGRATION_27_28, MIGRATION_28_29, MIGRATION_29_30, MIGRATION_30_31)
 
             .addCallback(new RoomDatabase.Callback() {
                 @Override public void onCreate(SupportSQLiteDatabase db) {
@@ -170,6 +173,7 @@ public abstract class AppDatabase extends RoomDatabase {
         db.execSQL("CREATE INDEX IF NOT EXISTS index_contacts_displayName ON contacts (displayName)");
         db.execSQL("CREATE INDEX IF NOT EXISTS index_signal_sessions_address ON signal_sessions (address)");
         db.execSQL("CREATE INDEX IF NOT EXISTS index_outbox_messages_nextAttemptAt ON outbox_messages (nextAttemptAt)");
+        db.execSQL("CREATE INDEX IF NOT EXISTS index_pending_media_uploads_nextAttemptAt ON pending_media_uploads (nextAttemptAt)");
     }
 
     public static synchronized void clearInstance() {
@@ -416,6 +420,20 @@ public abstract class AppDatabase extends RoomDatabase {
      * maintained by SQLite triggers so Room, Firestore listeners, retries, edits,
      * tombstones, and optimistic sends all follow the same invariant.
      */
+    static final Migration MIGRATION_30_31 = new Migration(30, 31) {
+        @Override public void migrate(SupportSQLiteDatabase db) {
+            db.execSQL("CREATE TABLE IF NOT EXISTS pending_media_uploads (" +
+                    "id TEXT NOT NULL PRIMARY KEY, conversationId TEXT, partnerUid TEXT, " +
+                    "senderUid TEXT, mediaType TEXT, mimeType TEXT, objectKey TEXT, " +
+                    "localEncPath TEXT, mediaKey TEXT, sealedThumb TEXT, caption TEXT, " +
+                    "chunked INTEGER NOT NULL DEFAULT 0, expiresAt INTEGER NOT NULL DEFAULT 0, " +
+                    "createdAt INTEGER NOT NULL DEFAULT 0, attemptCount INTEGER NOT NULL DEFAULT 0, " +
+                    "nextAttemptAt INTEGER NOT NULL DEFAULT 0, lastError TEXT)");
+            db.execSQL("CREATE INDEX IF NOT EXISTS index_pending_media_uploads_nextAttemptAt " +
+                    "ON pending_media_uploads (nextAttemptAt)");
+        }
+    };
+
     static final Migration MIGRATION_29_30 = new Migration(29, 30) {
         @Override public void migrate(SupportSQLiteDatabase db) {
             db.execSQL("ALTER TABLE outbox_messages ADD COLUMN waveformJson TEXT");

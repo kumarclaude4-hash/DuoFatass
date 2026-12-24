@@ -462,4 +462,39 @@ public class SecurityFindingWiringTest {
                             && act.contains("PinManager.clearFailedAttempts(this)"));
         }
     }
+
+    @Test
+    public void backgroundMediaUploadUsesCiphertextStagingRoomV31AndOutboxHandoff() throws IOException {
+        String db = readProjectFile("app/src/main/java/com/duoshield/app/db/AppDatabase.java");
+        assertTrue("AppDatabase must register PendingMediaUpload at version 31 with MIGRATION_30_31",
+                db.contains("PendingMediaUpload.class")
+                        && db.contains("version = 31")
+                        && db.contains("MIGRATION_30_31")
+                        && db.contains("index_pending_media_uploads_nextAttemptAt"));
+
+        String worker = readProjectFile("app/src/main/java/com/duoshield/app/util/MediaUploadWorker.java");
+        int outboxInsertAt = worker.indexOf("database.outboxDao().insert(queued);");
+        int pendingDeleteAt = worker.indexOf("database.pendingMediaUploadDao().delete(job.id);", outboxInsertAt);
+        assertTrue("MediaUploadWorker must enforce active account ownership and staged file validation",
+                worker.contains("!activeUid.equals(job.senderUid)")
+                        && worker.contains("MediaUploadPolicy.isValidStagedEncFile(stagingDir, encFile)")
+                        && worker.contains("SealedMediaEnvelope.encode(job.mediaKey, job.caption, null)")
+                        && worker.contains("SignalCipherHelper.encrypt(appCtx, job.partnerUid, envelope)"));
+        assertTrue("MediaUploadWorker must insert OutboxMessage before deleting PendingMediaUpload row",
+                outboxInsertAt >= 0 && pendingDeleteAt > outboxInsertAt);
+
+        String chat = readProjectFile("app/src/main/java/com/duoshield/app/ChatMediaActivity.java");
+        assertTrue("ChatMediaActivity must stage ciphertext and enqueue MediaUploadWorker",
+                chat.contains("PendingMediaUpload pending = new PendingMediaUpload(")
+                        && chat.contains("MediaUploadWorker.enqueueNow(appCtx)")
+                        && chat.contains("observeMediaUploads();"));
+
+        String wipe = readProjectFile("app/src/main/java/com/duoshield/app/util/WipeHelper.java");
+        assertTrue("WipeHelper must cancel MediaUploadWorker on wipe",
+                wipe.contains("wm.cancelUniqueWork(MediaUploadWorker.UNIQUE_WORK)"));
+
+        String cleaner = readProjectFile("app/src/main/java/com/duoshield/app/util/TempFileCleaner.java");
+        assertTrue("TempFileCleaner must sweep orphaned staged ciphertext files",
+                cleaner.contains("MediaUploadWorker.STAGING_DIR_NAME"));
+    }
 }

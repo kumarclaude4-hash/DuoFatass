@@ -85,6 +85,19 @@ public class TempFileCleaner extends Worker {
             }
         }
 
+        // Sweep orphaned ciphertext staging files older than 24h (normal success/terminal
+        // failure paths delete them immediately inside MediaUploadWorker).
+        File pendingUploadsDir = new File(cacheDir, MediaUploadWorker.STAGING_DIR_NAME);
+        File[] stagedFiles = pendingUploadsDir.listFiles();
+        if (stagedFiles != null) {
+            for (File f : stagedFiles) {
+                if (f.isFile() && f.getName().endsWith(MediaUploadPolicy.ENC_SUFFIX)
+                        && (now - f.lastModified()) >= MAX_AGE_EXPORT_ZIP_MS) {
+                    if (f.delete()) deleted++;
+                }
+            }
+        }
+
         if (deleted > 0) {
             Log.i(TAG, "Cleaned " + deleted + " decrypted temp file(s) from cache.");
         }
