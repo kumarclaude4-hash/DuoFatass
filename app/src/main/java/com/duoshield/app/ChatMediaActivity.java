@@ -1057,82 +1057,84 @@ public class ChatMediaActivity extends BaseActivity {
         if (inputBar != null) inputBar.setVisibility(View.VISIBLE);
     }
 
+    /**
+     * Encrypts a recorded voice note to a private ciphertext staging file
+     * ({@code cacheDir/pending_uploads/<msgId>.enc}), immediately deletes the plaintext
+     * {@code .m4a} recording, persists a {@link PendingMediaUpload} row inside SQLCipher,
+     * and hands upload + Signal sealing + Firestore delivery to {@link MediaUploadWorker}.
+     */
     private void uploadVoiceNote(String filePath, List<Integer> amplitudes, int durationMs) {
-        String msgId = UUID.randomUUID().toString();
-        long now = System.currentTimeMillis();
-        long exp = getDisappearMs() > 0 ? now + getDisappearMs() : 0;
-        Message pending = new Message(msgId, conversationId, myUid, "", now, false, null, "voice");
+        if (isFinishing() || isDestroyed()) return;
+        File f = new File(filePath);
+        if (!f.exists()) {
+            Toast.makeText(this, getString(R.string.voice_file_not_found), Toast.LENGTH_LONG).show();
+            return;
+        }
+        long voiceBytes = MediaLimits.sizeOf(f);
+        if (MediaLimits.isOversize(voiceBytes)) {
+            Toast.makeText(this, MediaLimits.tooLargeMessage(voiceBytes, "This voice note"),
+                    Toast.LENGTH_LONG).show();
+            //noinspection ResultOfMethodCallIgnored
+            f.delete();
+            return;
+        }
+
+        final String msgId = UUID.randomUUID().toString();
+        final long now = System.currentTimeMillis();
+        final long exp = getDisappearMs() > 0 ? now + getDisappearMs() : 0;
+        final List<Integer> sampledAmps = downsampleAmplitudes(amplitudes, 60);
+        final String waveformJson = new org.json.JSONArray(sampledAmps).toString();
+        final String objectKey = "voice/" + conversationId + "/" + UUID.randomUUID() + ".m4a";
+        final String storagePath = "b2:" + objectKey;
+        final android.content.Context appCtx = getApplicationContext();
+
+        Message pending = new Message(msgId, conversationId, myUid, "", now, false, storagePath, "voice");
         pending.setExpiresAt(exp);
-        pending.setStatus("uploading");
-        pending.setWaveAmplitudes(downsampleAmplitudes(amplitudes, 60));
+        pending.setStatus("pending");
+        pending.setWaveAmplitudes(sampledAmps);
         pending.setDurationMs(durationMs);
-        pendingVoiceFiles.put(msgId, filePath);
         adapter.appendMessage(pending);
         knownIds.add(msgId);
         recyclerView.scrollToPosition(adapter.getItemCount() - 1);
-        uploadVoiceNoteWithRetry(filePath, amplitudes, durationMs, 0, msgId);
-    }
 
-    // BUG-U01 fix: add retry logic for voice uploads with exponential backoff
-    private void uploadVoiceNoteWithRetry(String filePath, List<Integer> amplitudes, int durationMs,
-                                          int retryCount, String pendingMsgId) {
-        if (isFinishing() || isDestroyed()) return;
-        if (retryCount > 3) {
-            markVoiceUploadFailed(pendingMsgId, "Voice upload failed after 3 attempts.", null);
-            return;
-        }
-
-        File f = new File(filePath);
-        if (!f.exists()) {
-            markVoiceUploadFailed(pendingMsgId,
-                    getString(R.string.voice_file_not_found), null);
-            return;
-        }
-
-        // Voice notes had no cap at all: a long recording was read fully into
-        // memory (readFileBytes) and only failed at the upload endpoint.
-        if (retryCount == 0) {
-            long voiceBytes = MediaLimits.sizeOf(f);
-            if (MediaLimits.isOversize(voiceBytes)) {
-                final String reject = MediaLimits.tooLargeMessage(voiceBytes, "This voice note");
-                markVoiceUploadFailed(pendingMsgId, reject, null);
-                f.delete();
-                return;
-            }
-        }
-
-        String objectKey = "voice/" + conversationId + "/" + UUID.randomUUID() + ".m4a";
         if (executor.isShutdown()) return;
         executor.execute(() -> {
+            java.io.File stagedEnc = null;
             try {
                 byte[] plain = readFileBytes(f);
-                B2StorageHelper.EncryptedMedia enc = B2StorageHelper.encryptForUpload(plain);
-                String storagePath = B2StorageHelper.uploadFile(
-                        enc.data, objectKey, "audio/mp4",
-                        pct -> { /* Voice upload is represented by the inline pending bubble. */ });
-                final String mediaKey = enc.keyBase64;
-                final String finalPath = storagePath;
-                runOnUiThread(() -> {
-                    if (isFinishing() || isDestroyed()) return;
-                    pendingVoiceFiles.remove(pendingMsgId);
-                    sendVoiceMessage(finalPath, mediaKey, amplitudes, durationMs, pendingMsgId);
-                });
-                f.delete();
-            } catch (Exception e) {
-                Log.e(TAG, "Voice upload failed (attempt " + (retryCount + 1) + "/4)" + " (" + com.duoshield.app.util.LogRedact.error(e) + ")");
-                final String errMsg = e.getMessage();
-                if (retryCount >= 3) {
-                    markVoiceUploadFailed(pendingMsgId, "Voice note upload failed.", errMsg);
-                    return;
+                if (plain == null || plain.length == 0) {
+                    throw new java.io.IOException("Voice recording is empty");
                 }
-                // Exponential backoff: 1s, 2s, 4s
-                long delayMs = (long) (1000 * Math.pow(2, retryCount));
-                new Handler(Looper.getMainLooper()).postDelayed(() -> {
-                    if (!isFinishing() && !isDestroyed() && !executor.isShutdown()) {
-                        uploadVoiceNoteWithRetry(filePath, amplitudes, durationMs,
-                                retryCount + 1, pendingMsgId);
-                    }
-                }, delayMs);
+                B2StorageHelper.EncryptedMedia enc = B2StorageHelper.encryptForUpload(plain);
+                java.io.File stagingDir = MediaUploadWorker.getStagingDir(appCtx);
+                stagedEnc = new java.io.File(stagingDir, MediaUploadPolicy.pendingUploadFileName(msgId));
+                try (java.io.FileOutputStream fos = new java.io.FileOutputStream(stagedEnc)) {
+                    fos.write(enc.data);
+                    fos.flush();
+                }
+                // Plaintext recording is no longer needed once ciphertext is durably staged.
+                //noinspection ResultOfMethodCallIgnored
+                f.delete();
+
+                pending.setMediaKey(enc.keyBase64);
+                PendingMediaUpload queued = new PendingMediaUpload(
+                        msgId, conversationId, partnerUid, myUid,
+                        "voice", "audio/mp4", objectKey, stagedEnc.getAbsolutePath(),
+                        enc.keyBase64, null, null, false, exp, now);
+                queued.setVoiceMetadata(waveformJson, durationMs);
+
+                AppDatabase dbLocal = AppDatabase.getInstance(appCtx);
+                dbLocal.messageDao().insert(pending);
+                dbLocal.pendingMediaUploadDao().insert(queued);
+                MediaUploadWorker.enqueueNow(appCtx);
+            } catch (Exception e) {
+                if (stagedEnc != null && stagedEnc.exists()) {
+                    //noinspection ResultOfMethodCallIgnored
+                    stagedEnc.delete();
+                }
+                Log.e(TAG, "Failed to encrypt/stage voice note (" + com.duoshield.app.util.LogRedact.error(e) + ")");
+                pendingVoiceFiles.put(msgId, filePath);
+                markVoiceUploadFailed(msgId, "Voice note upload failed.", e.getMessage());
             }
         });
     }
@@ -3442,38 +3444,58 @@ public class ChatMediaActivity extends BaseActivity {
             tvUploadPct.setText("Encrypting\u2026");
         });
 
-        final String objectPath = "media/" + conversationId + "/" + UUID.randomUUID() + ".bin";
+        final String objectKey = "media/" + conversationId + "/" + UUID.randomUUID() + ".bin";
+        final String storagePath = "b2:" + objectKey;
+        final String msgId = UUID.randomUUID().toString();
+        final long now = System.currentTimeMillis();
+        final long exp = getDisappearMs() > 0 ? now + getDisappearMs() : 0;
+        final android.content.Context appCtx = getApplicationContext();
+
         if (executor.isShutdown()) return;
         executor.execute(() -> {
-            java.io.File encTmp = null;
+            java.io.File stagedEnc = null;
             try {
-                encTmp = java.io.File.createTempFile("doc_enc_", ".tmp", getCacheDir());
-                String mediaKey = B2StorageHelper.encryptUriToFile(getContentResolver(), docUri, encTmp);
+                java.io.File stagingDir = MediaUploadWorker.getStagingDir(appCtx);
+                stagedEnc = new java.io.File(stagingDir, MediaUploadPolicy.pendingUploadFileName(msgId));
+                String mediaKey = B2StorageHelper.encryptUriToFile(getContentResolver(), docUri, stagedEnc);
+
+                Message m = new Message(msgId, conversationId, myUid, "", now, false, storagePath, "file");
+                m.setExpiresAt(exp);
+                m.setMediaKey(mediaKey);
+                m.setCaption(safeMeta);
+                m.setStatus("pending");
+
+                PendingMediaUpload pending = new PendingMediaUpload(
+                        msgId, conversationId, partnerUid, myUid,
+                        "file", "application/octet-stream", objectKey, stagedEnc.getAbsolutePath(),
+                        mediaKey, null, safeMeta, false, exp, now);
+
+                AppDatabase dbLocal = AppDatabase.getInstance(appCtx);
+                dbLocal.messageDao().insert(m);
+                dbLocal.pendingMediaUploadDao().insert(pending);
+                MediaUploadWorker.enqueueNow(appCtx);
+
                 runOnUiThread(() -> {
-                    if (!isFinishing() && !isDestroyed()) tvUploadPct.setText("0%");
-                });
-                String storagePath = B2StorageHelper.uploadFileFromDisk(
-                        encTmp, objectPath, "application/octet-stream",
-                        pct -> runOnUiThread(() -> {
-                            if (!isFinishing() && !isDestroyed()) tvUploadPct.setText(pct + "%");
-                        }));
-                runOnUiThread(() -> {
-                    if (!isFinishing() && !isDestroyed()) hideUploadContainer();
-                    sendMediaMessage(storagePath, "file", mediaKey, safeMeta, null, false);
+                    if (isFinishing() || isDestroyed()) return;
+                    knownIds.add(msgId);
+                    if (adapter != null && recyclerView != null) {
+                        adapter.appendMessage(m);
+                        recyclerView.scrollToPosition(adapter.getItemCount() - 1);
+                    }
+                    if (tvUploadPct != null) tvUploadPct.setText("0%");
                 });
             } catch (Exception e) {
-                Log.e(TAG, "Document upload failed: " + com.duoshield.app.util.LogRedact.error(e));
+                if (stagedEnc != null && stagedEnc.exists()) {
+                    //noinspection ResultOfMethodCallIgnored
+                    stagedEnc.delete();
+                }
+                Log.e(TAG, "Document upload staging failed: " + com.duoshield.app.util.LogRedact.error(e));
                 final String errMsg = e.getMessage();
                 runOnUiThread(() -> {
                     if (isFinishing() || isDestroyed()) return;
                     hideUploadContainer();
                     showB2ErrorDialog("Document upload failed.", errMsg);
                 });
-            } finally {
-                if (encTmp != null) {
-                    //noinspection ResultOfMethodCallIgnored
-                    encTmp.delete();
-                }
             }
         });
     }
@@ -4146,11 +4168,11 @@ public class ChatMediaActivity extends BaseActivity {
             return;
         }
         if ("voice".equals(msg.getMediaType())) {
-            String localPath = pendingVoiceFiles.get(msg.getId());
+            String localPath = pendingVoiceFiles.remove(msg.getId());
             if (localPath != null && new File(localPath).exists()) {
-                adapter.updateMessage(msg.getId(), pending -> pending.setStatus("uploading"));
-                uploadVoiceNoteWithRetry(localPath, msg.getWaveAmplitudes(),
-                        msg.getDurationMs(), 0, msg.getId());
+                adapter.removeMessage(msg.getId());
+                knownIds.remove(msg.getId());
+                uploadVoiceNote(localPath, msg.getWaveAmplitudes(), msg.getDurationMs());
             } else if (msg.getMediaUrl() != null && !msg.getMediaUrl().isEmpty()
                     && msg.getMediaKey() != null && !msg.getMediaKey().isEmpty()) {
                 sendVoiceMessage(msg.getMediaUrl(), msg.getMediaKey(),

@@ -466,10 +466,11 @@ public class SecurityFindingWiringTest {
     @Test
     public void backgroundMediaUploadUsesCiphertextStagingRoomV31AndOutboxHandoff() throws IOException {
         String db = readProjectFile("app/src/main/java/com/duoshield/app/db/AppDatabase.java");
-        assertTrue("AppDatabase must register PendingMediaUpload at version 31 with MIGRATION_30_31",
+        assertTrue("AppDatabase must register PendingMediaUpload at version 32 with MIGRATION_30_31 and MIGRATION_31_32",
                 db.contains("PendingMediaUpload.class")
-                        && db.contains("version = 31")
+                        && db.contains("version = 32")
                         && db.contains("MIGRATION_30_31")
+                        && db.contains("MIGRATION_31_32")
                         && db.contains("index_pending_media_uploads_nextAttemptAt"));
 
         String worker = readProjectFile("app/src/main/java/com/duoshield/app/util/MediaUploadWorker.java");
@@ -496,5 +497,17 @@ public class SecurityFindingWiringTest {
         String cleaner = readProjectFile("app/src/main/java/com/duoshield/app/util/TempFileCleaner.java");
         assertTrue("TempFileCleaner must sweep orphaned staged ciphertext files",
                 cleaner.contains("MediaUploadWorker.STAGING_DIR_NAME"));
+
+        assertTrue("MediaUploadWorker must propagate voice waveform and duration metadata",
+                worker.contains("queued.setVoiceMetadata(job.waveformJson, job.durationMs)")
+                        && worker.contains("doc.put(\"amplitudes\", amplitudes)"));
+        assertTrue("ChatMediaActivity voice and document uploads must use MediaUploadWorker",
+                chat.contains("queued.setVoiceMetadata(waveformJson, durationMs)")
+                        && chat.contains("\"file\", \"application/octet-stream\", objectKey, stagedEnc.getAbsolutePath()"));
+
+        String app = readProjectFile("app/src/main/java/com/duoshield/app/DuoShieldApp.java");
+        assertTrue("DuoShieldApp startup must resume pending media uploads and outbox messages",
+                app.contains("MediaUploadWorker.enqueueIfPending(getApplicationContext())")
+                        && app.contains("MessageOutboxWorker.enqueue(getApplicationContext())"));
     }
 }

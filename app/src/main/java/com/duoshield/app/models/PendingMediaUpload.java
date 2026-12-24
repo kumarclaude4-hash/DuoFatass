@@ -36,6 +36,8 @@ public class PendingMediaUpload {
     public int attemptCount;
     public long nextAttemptAt;
     public String lastError;
+    public String waveformJson;
+    public int durationMs;
 
     public PendingMediaUpload(@NonNull String id, String conversationId, String partnerUid,
                               String senderUid, String mediaType, String mimeType,
@@ -57,5 +59,10 @@ public class PendingMediaUpload {
         this.expiresAt = expiresAt;
         this.createdAt = createdAt;
         this.nextAttemptAt = createdAt;
+    }
+
+    public void setVoiceMetadata(String waveformJson, int durationMs) {
+        this.waveformJson = waveformJson;
+        this.durationMs = durationMs;
     }
 }

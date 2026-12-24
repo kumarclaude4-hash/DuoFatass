@@ -178,8 +178,14 @@ public class DuoShieldApp extends Application implements Configuration.Provider 
             try {
                 if (SessionKeyHolder.isUnlocked()
                         || !PinKeyGate.isEnrolled(getApplicationContext())) {
-                    AppDatabase.getInstance(getApplicationContext());
+                    AppDatabase db = AppDatabase.getInstance(getApplicationContext());
                     Log.i(TAG, "Room/SQLCipher warm-up complete.");
+                    if (db.pendingMediaUploadDao().count() > 0) {
+                        com.duoshield.app.util.MediaUploadWorker.enqueueIfPending(getApplicationContext());
+                    }
+                    if (db.outboxDao().count() > 0) {
+                        com.duoshield.app.util.MessageOutboxWorker.enqueue(getApplicationContext());
+                    }
                 } else {
                     Log.i(TAG, "Skipping Room warm-up — PIN gate enrolled, session locked.");
                 }
