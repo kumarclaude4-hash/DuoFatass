@@ -209,6 +209,10 @@ public class ChatMediaActivity extends BaseActivity {
     private TextView     tvDisappearTimer;
     // Safety-number-changed banner (shown when partner's Signal identity key rotates)
     private LinearLayout safetyNumberBanner;
+    private volatile boolean safetyChangeAcknowledgedForSession = false;
+    private boolean safetyNumberListenerRegistered = false;
+    private final android.content.SharedPreferences.OnSharedPreferenceChangeListener safetyNumberPrefsListener =
+            this::onSafetyNumberPrefChanged;
 
     private static final long[]   DISAPPEAR_OPTS_MS    = {0, 5_000L, 30_000L, 60_000L, 300_000L, 3_600_000L, 86_400_000L, 604_800_000L};
     private static final String[] DISAPPEAR_OPTS_LBL   = {"Off", "5 seconds", "30 seconds", "1 minute", "5 minutes", "1 hour", "1 day", "1 week"};
@@ -732,8 +736,10 @@ public class ChatMediaActivity extends BaseActivity {
                     ? messageInput.getText().toString().trim() : "";
             if (!text.isEmpty()) {
                 v.performHapticFeedback(android.view.HapticFeedbackConstants.KEYBOARD_PRESS);
-                sendMessage(text);
-                messageInput.setText("");
+                guardSendForSafetyNumber(() -> {
+                    sendMessage(text);
+                    messageInput.setText("");
+                });
             }
         });
         if (uploadButton    != null) uploadButton.setOnClickListener(v -> showMediaTypePopup());
@@ -1627,6 +1633,11 @@ public class ChatMediaActivity extends BaseActivity {
             com.duoshield.app.util.OnlinePresenceHelper.setOnline(this, conversationId, myUid);
         }
         updateDisappearBanner();
+        if (!safetyNumberListenerRegistered) {
+            getSharedPreferences("duoshield_prefs", MODE_PRIVATE)
+                    .registerOnSharedPreferenceChangeListener(safetyNumberPrefsListener);
+            safetyNumberListenerRegistered = true;
+        }
         checkSafetyNumberBanner();
         disappearHandler.post(disappearTicker);
     }
@@ -1638,6 +1649,11 @@ public class ChatMediaActivity extends BaseActivity {
 
     @Override protected void onStop() {
         NotificationVisibility.leaveConversation(conversationId, this);
+        if (safetyNumberListenerRegistered) {
+            getSharedPreferences("duoshield_prefs", MODE_PRIVATE)
+                    .unregisterOnSharedPreferenceChangeListener(safetyNumberPrefsListener);
+            safetyNumberListenerRegistered = false;
+        }
         super.onStop();
         if (msgListener  != null) { msgListener.remove();  msgListener  = null; }
         if (convListener != null) { convListener.remove(); convListener = null; }
@@ -2920,6 +2936,57 @@ public class ChatMediaActivity extends BaseActivity {
      * the primary action. The flag always persists until a successful QR verification, so
      * the banner returns on the next {@code onResume()} either way.
      */
+    /**
+     * Enforces {@link com.duoshield.app.security.SafetyNumberSendPolicy} before sending
+     * when a contact's Signal identity key has changed or failed manual QR verification.
+     */
+    private void onSafetyNumberPrefChanged(android.content.SharedPreferences prefs, String key) {
+        if (partnerUid == null) return;
+        if (!com.duoshield.app.util.VerificationStore.isSafetyNumberKey(key, partnerUid)) return;
+        if (com.duoshield.app.util.VerificationStore.isSafetyNumberChanged(this, partnerUid)) {
+            safetyChangeAcknowledgedForSession = false;
+        }
+        runOnUiThread(() -> {
+            if (!isFinishing() && !isDestroyed()) {
+                checkSafetyNumberBanner();
+            }
+        });
+    }
+
+    private void guardSendForSafetyNumber(Runnable onProceed) {
+        if (partnerUid == null) {
+            onProceed.run();
+            return;
+        }
+        boolean mismatch = com.duoshield.app.util.VerificationStore.isMismatch(this, partnerUid);
+        boolean changed  = com.duoshield.app.util.VerificationStore.isSafetyNumberChanged(this, partnerUid);
+        com.duoshield.app.security.SafetyNumberSendPolicy.Action action =
+                com.duoshield.app.security.SafetyNumberSendPolicy.evaluate(
+                        mismatch, changed, safetyChangeAcknowledgedForSession);
+        if (action == com.duoshield.app.security.SafetyNumberSendPolicy.Action.ALLOW) {
+            onProceed.run();
+            return;
+        }
+        boolean isMismatchAction =
+                action == com.duoshield.app.security.SafetyNumberSendPolicy.Action.CONFIRM_MISMATCH;
+        new MaterialAlertDialogBuilder(this)
+                .setTitle(isMismatchAction ? "Safety number mismatch" : "Safety number changed")
+                .setMessage(isMismatchAction
+                        ? "Your last QR verification with this contact failed to match. Only continue if you have confirmed their identity out-of-band."
+                        : "Your partner\u2019s encryption key has changed. Verify their safety number before sending sensitive messages.")
+                .setPositiveButton("Verify now", (d, w) -> startActivity(
+                        new Intent(this, KeyFingerprintActivity.class)
+                                .putExtra("partner_uid", partnerUid)
+                                .putExtra("clear_safety_num_on_match", true)))
+                .setNegativeButton("Send anyway", (d, w) -> {
+                    if (!isMismatchAction) {
+                        safetyChangeAcknowledgedForSession = true;
+                    }
+                    onProceed.run();
+                })
+                .show();
+    }
+
     private void checkSafetyNumberBanner() {
         if (partnerUid == null) return;
         boolean mismatch = com.duoshield.app.util.VerificationStore.isMismatch(this, partnerUid);
