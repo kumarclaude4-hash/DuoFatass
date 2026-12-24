@@ -1244,8 +1244,6 @@ public class CallActivity extends AppCompatActivity implements CallSession.UiHoo
             if (callManager != null) callManager.flipCamera();
         });
 
-        // Flip camera (controls-bar button — always accessible in video calls)
-
         // In-call chat
         if (btnChat != null) {
             btnChat.setOnClickListener(v -> openInCallChat());
@@ -1744,11 +1742,6 @@ public class CallActivity extends AppCompatActivity implements CallSession.UiHoo
 
     // ── In-call message notifications ─────────────────────────────────────────
 
-    /**
-     * Listens for new messages in the in-call chat Firestore subcollection and shows a
-     * Google Meet-style pill banner at the top of the screen when the partner sends one.
-     * Only called for video calls (audio calls have no chat feature).
-     */
     /**
      * Listens for new in-call chat messages and shows a banner for partner messages.
      *
@@ -2289,11 +2282,7 @@ public class CallActivity extends AppCompatActivity implements CallSession.UiHoo
         svcIntent.putExtra(CallForegroundService.EXTRA_PARTNER_NAME, partnerName);
         svcIntent.putExtra(CallForegroundService.EXTRA_CALL_ID, callId);
         svcIntent.putExtra(CallForegroundService.EXTRA_IS_VIDEO, isVideo);
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            startForegroundService(svcIntent);
-        } else {
-            startService(svcIntent);
-        }
+        startForegroundService(svcIntent);
     }
 
     // ── Proximity wake lock (screen off when held to ear) ─────────────────────

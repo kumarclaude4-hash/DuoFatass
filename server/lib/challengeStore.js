@@ -1,20 +1,9 @@
 "use strict";
 
-// ── Mint-challenge nonce store (S07-C1 remediation, part 1 of 2) ──────────────
+// ── Mint-challenge nonce store (S07-C1) ─────────────────────────────────────
 //
-// This is the foundation for replacing /mintToken's broken "proof of ownership"
-// (sha256 of a PUBLIC key — see index.js's /mintToken comment and
-// ../REMEDIATION_PROGRESS.md) with real proof-of-possession: the client signs a
-// server-issued, single-use nonce with the identity PRIVATE key, and the server
-// verifies that signature against the public key on file.
-//
-// This file only issues and consumes nonces. It deliberately does NOT verify any
-// signature — see ../SESSION_PROTOCOL.md's "Next session" prompt at the bottom of
-// this file's directory-level doc for why that half is intentionally left for a
-// dedicated session (native XEdDSA verification is easy to get subtly wrong and
-// deserves an unhurried pass with its own budget, not a rushed addition here).
-// /mintToken is UNCHANGED by this file and is still exploitable exactly as
-// documented until the second half lands.
+// Issues and consumes single-use nonces for /mintChallenge and /mintToken
+// XEdDSA proof-of-possession (signature verification lives in identityVerify.js).
 //
 // Extracted as a pure-ish module (state is encapsulated, not global) so it can be
 // unit-tested with the Node built-in test runner, same pattern as pure.js.

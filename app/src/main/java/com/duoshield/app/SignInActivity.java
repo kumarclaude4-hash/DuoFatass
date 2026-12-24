@@ -18,7 +18,6 @@ import androidx.appcompat.app.AppCompatActivity;
 
 import com.duoshield.app.crypto.signal.SignalKeyManager;
 import com.duoshield.app.security.DuressManager;
-import com.duoshield.app.ui.AddContactActivity;
 import com.duoshield.app.ui.DevicePinGateActivity;
 import com.duoshield.app.ui.RecoveryPhraseWalkthroughActivity;
 import com.duoshield.app.ui.RequestAccessActivity;
@@ -32,8 +31,6 @@ import com.google.android.material.button.MaterialButton;
 import com.google.firebase.auth.FirebaseAuth;
 import com.duoshield.app.util.ButtonPressAnimator;
 import com.google.firebase.auth.FirebaseUser;
-import com.google.firebase.firestore.DocumentSnapshot;
-import com.google.firebase.firestore.FirebaseFirestore;
 
 /**
  * Session-style welcome screen — the app launcher.
@@ -48,8 +45,7 @@ public class SignInActivity extends AppCompatActivity {
 
     private static final String TAG = "SignInActivity";
 
-    private FirebaseAuth      mAuth;
-    private FirebaseFirestore db;
+    private FirebaseAuth mAuth;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -131,7 +127,6 @@ public class SignInActivity extends AppCompatActivity {
 
         // User not logged in — show welcome UI.
         setContentView(R.layout.activity_sign_in);
-        db = FirebaseFirestore.getInstance();
 
         // Show a banner if the user was auto-signed-out due to inactivity (BUG-D-AS01).
         if (prefs.getBoolean("signed_out_reason_inactivity", false)) {

@@ -42,8 +42,6 @@ public class KeyFingerprintActivity extends BaseActivity {
     private String partnerFingerprintHex;
     /** F23: UID passed from ChatMediaActivity; used to clear safety_num_changed flag on match. */
     private String partnerUid;
-    /** F23: true when launched from the safety-number banner VERIFY button. */
-    private boolean clearSafetyNumOnMatch;
 
     /** UX-1: persistent verification badge views. */
     private LinearLayout verifiedBadge;
@@ -115,10 +113,6 @@ public class KeyFingerprintActivity extends BaseActivity {
         } catch (Exception e) {
             if (tvMyFingerprint != null) tvMyFingerprint.setText("Error reading identity key.");
         }
-
-        // F23: read Intent extras for partner context and whether to clear the
-        // safety-number-changed flag on a successful QR match.
-        clearSafetyNumOnMatch = getIntent().getBooleanExtra("clear_safety_num_on_match", false);
 
         // Partner fingerprint — read from SecurePrefs (stored during X3DH).
         // F22 fix: DuoShieldSignalStore.saveIdentity() now writes an address-scoped key

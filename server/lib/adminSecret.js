@@ -18,9 +18,9 @@
 //   - The counter is keyed on IP, so N hosts get N × 10 attempts per window.
 //     Against a 5-character lowercase token that is a completely tractable
 //     search; against 32 hex characters it is not.
-//   - The counter lives in a `Map` in process memory, so a restart (Render
-//     redeploys, crashes, the `uncaughtException` guard) silently resets every
-//     counter to zero.
+//   - In-memory fallback counters reset on process restart (Render redeploys
+//     or crashes) when the distributed Cloudflare Worker lockout store is
+//     unavailable.
 //
 // Entropy is the control that does not depend on server state surviving. Hence
 // a floor enforced at STARTUP, where a weak value is a deployment error the

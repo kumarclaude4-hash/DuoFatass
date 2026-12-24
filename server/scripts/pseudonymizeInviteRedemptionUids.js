@@ -135,8 +135,9 @@ async function main() {
 }
 
 if (require.main === module) {
-  main().catch(() => {
-    process.stderr.write("Invite UID pseudonymization failed. Check the command and authorized Firestore access.\n");
+  main().catch((err) => {
+    const reason = (err && (err.code || err.name)) || "Error";
+    process.stderr.write(`Invite UID pseudonymization failed (${reason}). Check the command and authorized Firestore access.\n`);
     process.exitCode = 1;
   });
 }

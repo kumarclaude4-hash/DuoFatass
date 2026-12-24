@@ -181,8 +181,8 @@ public final class SignalKeyManager {
                     return;
                 }
 
-                // Registration ID
-                int registrationId = new SecureRandom().nextInt(16382) + 1;
+                // Registration ID (Signal spec: 1..16383)
+                int registrationId = new SecureRandom().nextInt(16383) + 1;
 
                 // Signed Pre-Key — signed by the seed-derived identity key
                 ECKeyPair    spkPair      = Curve.generateKeyPair();
@@ -669,7 +669,7 @@ public final class SignalKeyManager {
      */
     public static int getPreKeyCount(Context ctx) {
         String idsStr = SecurePrefs.get(ctx).getString(KEY_PREKEY_IDS, "");
-        if (idsStr.isEmpty()) return 0;
+        if (idsStr.trim().isEmpty()) return 0;
         return idsStr.split(",").length;
     }
 
@@ -753,9 +753,9 @@ public final class SignalKeyManager {
         // 1. Identity Key Pair — Curve25519, long-lived device identity.
         IdentityKeyPair identityKeyPair = IdentityKeyPair.generate();
 
-        // 2. Registration ID — unique device identifier, random 1–16 382.
-        //    Range matches the Signal spec: 1 ≤ id ≤ 16 383 – 1.
-        int registrationId = new SecureRandom().nextInt(16382) + 1;
+        // 2. Registration ID — unique device identifier, random 1–16 383.
+        //    Range matches the Signal spec: 1 ≤ id ≤ 16 383.
+        int registrationId = new SecureRandom().nextInt(16383) + 1;
 
         // 3. Signed Pre-Key — Curve25519 key pair signed by the Identity Key.
         //    The signature lets the recipient verify the key is genuinely from this device.

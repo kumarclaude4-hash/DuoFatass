@@ -379,10 +379,7 @@ const mintCooldownCleanupTimer = setInterval(() => {
 }, 5 * 60 * 1000);
 if (typeof mintCooldownCleanupTimer.unref === "function") mintCooldownCleanupTimer.unref();
 
-// S07-C1 remediation, part 1 of 2: single-use nonce issuance for /mintChallenge.
-// NOT YET enforced by /mintToken — see that handler's comment. This store only
-// issues and consumes nonces; signature verification is a separate, not-yet-done
-// piece of work (see SESSION_PROTOCOL.md's "Next session" prompt).
+// Single-use nonce store for /mintChallenge and /mintToken XEdDSA proof-of-possession.
 const mintChallengeStore = createChallengeStore();
 
 // ── Waitlist request-access rate limit (separate from mintToken's IP bucket) ──
@@ -1419,7 +1416,6 @@ async function fetchFollowingSafeRedirects(targetUrl, { headers, timeoutMs, maxR
         dispatcher: agent,
       });
     } catch (e) {
-      clearTimeout(t);
       closeAgent();
       throw e;
     } finally {
@@ -1445,7 +1441,7 @@ async function fetchFollowingSafeRedirects(targetUrl, { headers, timeoutMs, maxR
 
 // ── Request body size limit ───────────────────────────────────────────────────
 // Prevents DoS via oversized request bodies. 64 KB is plenty for all valid
-// JSON payloads; media goes to B2 directly via presigned URLs, never here.
+// JSON payloads; media goes to the Cloudflare Worker media proxy, never here.
 const MAX_BODY_BYTES = 64 * 1024; // 64 KB
 const MAX_SEALED_RELAY_BODY_BYTES = 160 * 1024; // 160 KB (100 KB envelope + 32 KB thumb + JSON overhead)
 

@@ -151,7 +151,7 @@ public class TurnBandwidthTracker {
                 used / 1_000_000_000.0);
     }
 
-    /** Used GB as a float (0.0 – 100.0). */
+    /** Used GB as a float (0.0 – 80.0 monthly cap). */
     public synchronized float getUsedGb() {
         return (float) (getUsedBytes() / 1_000_000_000.0);
     }

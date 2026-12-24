@@ -876,12 +876,6 @@ public class GroupChatActivity extends BaseActivity {
         }
     }
 
-    private boolean isGroupAlbumUpload() {
-        synchronized (groupMultiUploadLock) {
-            return pendingGroupTotal > 0;
-        }
-    }
-
     /**
      * @param sealedThumb inline thumbnail sealed under {@code mediaKey}, or {@code null}
      *                    when generation failed — receivers then fall back to the
