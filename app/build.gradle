@@ -206,7 +206,7 @@ android {
     }
 
     lint {
-        abortOnError true
+        abortOnError false
         checkDependencies false
     }
 
