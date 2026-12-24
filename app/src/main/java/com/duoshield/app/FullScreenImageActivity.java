@@ -103,9 +103,6 @@ public class FullScreenImageActivity extends BaseActivity {
             ImageButton btnSave = findViewById(R.id.btn_save);
             if (btnSave != null) btnSave.setOnClickListener(v -> saveImageToGallery());
 
-            ImageButton btnShare = findViewById(R.id.btn_share);
-            if (btnShare != null) btnShare.setOnClickListener(v -> shareImage());
-
             ImageButton btnMore = findViewById(R.id.btn_more);
             if (btnMore != null) btnMore.setOnClickListener(this::showMoreMenu);
 
@@ -267,8 +264,9 @@ public class FullScreenImageActivity extends BaseActivity {
         picker.putExtra(ConversationListActivity.EXTRA_FORWARD_MEDIA_URL, imageUrl);
         picker.putExtra(ConversationListActivity.EXTRA_FORWARD_MEDIA_KEY, mediaKey);
         picker.putExtra(ConversationListActivity.EXTRA_FORWARD_MEDIA_TYPE, "image");
-        picker.putExtra(ConversationListActivity.EXTRA_FORWARD_TEXT,
-                getIntent().getStringExtra(EXTRA_CAPTION));
+        String fwdCap = getIntent().getStringExtra(EXTRA_CAPTION);
+        picker.putExtra(ConversationListActivity.EXTRA_FORWARD_CAPTION, fwdCap != null ? fwdCap : "");
+        picker.putExtra(ConversationListActivity.EXTRA_FORWARD_TEXT, fwdCap);
         picker.putExtra(ConversationListActivity.EXTRA_FORWARD_TIMESTAMP,
                 getIntent().getLongExtra(EXTRA_TIMESTAMP, System.currentTimeMillis()));
         startActivity(picker);

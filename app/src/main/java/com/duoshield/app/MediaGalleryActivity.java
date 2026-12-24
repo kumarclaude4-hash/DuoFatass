@@ -431,6 +431,9 @@ public class MediaGalleryActivity extends BaseActivity {
         picker.putExtra(ConversationListActivity.EXTRA_FORWARD_MEDIA_URL, item.url);
         picker.putExtra(ConversationListActivity.EXTRA_FORWARD_MEDIA_KEY, item.mediaKey);
         picker.putExtra(ConversationListActivity.EXTRA_FORWARD_MEDIA_TYPE, item.type);
+        picker.putExtra(ConversationListActivity.EXTRA_FORWARD_MEDIA_CHUNKED, item.chunked);
+        picker.putExtra(ConversationListActivity.EXTRA_FORWARD_CAPTION,
+                item.caption != null ? item.caption : "");
         picker.putExtra(ConversationListActivity.EXTRA_FORWARD_TEXT, item.caption);
         picker.putExtra(ConversationListActivity.EXTRA_FORWARD_TIMESTAMP,
                 item.timestamp > 0 ? item.timestamp : System.currentTimeMillis());

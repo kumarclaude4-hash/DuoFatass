@@ -523,15 +523,15 @@ public final class SignalKeyManager {
                 .putString(KEY_KYBER_PREKEY_CURRENT_ID, String.valueOf(newId))
                 .commit();
 
-        // Remove old key from SecurePrefs to avoid unbounded growth.
-        if (currentId >= 0 && currentId != newId) {
+        Log.d(TAG, "Kyber pre-key rotated — new id=" + newId);
+        boolean uploaded = uploadRotatedKyberPreKey(ctx, newKpk);
+        // Remove old key only after the new public key is published so peers with the
+        // previous bundle do not hit a decryption gap if the upload fails offline.
+        if (uploaded && currentId >= 0 && currentId != newId) {
             SecurePrefs.get(ctx).edit()
                     .remove(KEY_KYBER_PREKEY_PREFIX + currentId)
-                    .apply();
+                    .commit();
         }
-
-        Log.d(TAG, "Kyber pre-key rotated — new id=" + newId);
-        uploadRotatedKyberPreKey(ctx, newKpk);
     }
 
     // ── Private: Kyber helpers ─────────────────────────────────────────────────
@@ -549,17 +549,19 @@ public final class SignalKeyManager {
         return new KyberPreKeyRecord(id, System.currentTimeMillis(), kyberPair, kyberSig);
     }
 
-    private static void uploadRotatedKyberPreKey(Context ctx, KyberPreKeyRecord kpk) {
+    private static boolean uploadRotatedKyberPreKey(Context ctx, KyberPreKeyRecord kpk) {
         FirebaseUser user = FirebaseAuth.getInstance().getCurrentUser();
         if (user == null) {
             Log.w(TAG, "Cannot upload rotated Kyber pre-key — no signed-in user.");
-            return;
+            return false;
         }
         try {
             SignalKeyApi.updatePreKey("kyberPreKey", buildKyberPreKeyMap(kpk));
             Log.d(TAG, "Rotated Kyber pre-key uploaded (id=" + kpk.getId() + ").");
+            return true;
         } catch (Exception e) {
             Log.e(TAG, "Kyber pre-key upload failed — will retry on next rotation." + " (" + com.duoshield.app.util.LogRedact.error(e) + ")");
+            return false;
         }
     }
 

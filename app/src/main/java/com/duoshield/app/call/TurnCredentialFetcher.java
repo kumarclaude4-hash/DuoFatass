@@ -89,7 +89,7 @@ public class TurnCredentialFetcher {
                     if (callback != null) callback.onResult(false);
                     return;
                 }
-                new Thread(() -> doFetchWithRetry(idToken, MAX_RETRIES, callback),
+                new Thread(() -> doFetchWithRetry(user, idToken, MAX_RETRIES, false, callback),
                         "turn-cred-fetch").start();
             })
             .addOnFailureListener(e -> {
@@ -105,11 +105,31 @@ public class TurnCredentialFetcher {
      * sleeps {@link #RETRY_DELAY_MS} then recurses.  Critical for SIM users
      * whose data radio may take 1-2 s to wake from sleep (3GPP RRC idle→active).
      */
-    private static void doFetchWithRetry(String idToken, int retriesLeft, Callback callback) {
-        boolean ok = doFetch(idToken);
-        if (ok) {
+    private static final int FETCH_OK = 1;
+    private static final int FETCH_AUTH_ERROR = 2;
+    private static final int FETCH_FAILED = 0;
+
+    private static void doFetchWithRetry(FirebaseUser user, String idToken, int retriesLeft,
+                                         boolean tokenRefreshed, Callback callback) {
+        int status = doFetch(idToken);
+        if (status == FETCH_OK) {
             if (callback != null) callback.onResult(true);
             return;
+        }
+        if (status == FETCH_AUTH_ERROR && !tokenRefreshed && user != null) {
+            try {
+                com.google.firebase.auth.GetTokenResult fresh =
+                        com.google.android.gms.tasks.Tasks.await(
+                                user.getIdToken(/* forceRefresh= */ true), 8, TimeUnit.SECONDS);
+                String freshToken = fresh != null ? fresh.getToken() : null;
+                if (freshToken != null && !freshToken.isEmpty()) {
+                    doFetchWithRetry(user, freshToken, retriesLeft, true, callback);
+                    return;
+                }
+            } catch (Exception e) {
+                Log.w(TAG, "Forced ID token refresh for TURN failed: "
+                        + com.duoshield.app.util.LogRedact.error(e));
+            }
         }
         if (retriesLeft > 0) {
             Log.w(TAG, "TURN fetch failed — retrying in " + RETRY_DELAY_MS
@@ -121,7 +141,7 @@ public class TurnCredentialFetcher {
                 if (callback != null) callback.onResult(false);
                 return;
             }
-            doFetchWithRetry(idToken, retriesLeft - 1, callback);
+            doFetchWithRetry(user, idToken, retriesLeft - 1, tokenRefreshed, callback);
         } else {
             Log.e(TAG, "TURN credential fetch failed after " + MAX_RETRIES + " attempts");
             if (callback != null) callback.onResult(false);
@@ -129,14 +149,14 @@ public class TurnCredentialFetcher {
     }
 
     /**
-     * Executes one HTTP attempt.  Returns {@code true} on success (credentials
-     * stored in cache), {@code false} on any error.
+     * Executes one HTTP attempt. Returns {@link #FETCH_OK} on success (credentials
+     * stored in cache), {@link #FETCH_AUTH_ERROR} on 401/403, or {@link #FETCH_FAILED}.
      */
-    private static boolean doFetch(String idToken) {
+    private static int doFetch(String idToken) {
         String baseUrl = BuildConfig.PUSH_SERVER_URL;
         if (baseUrl == null || baseUrl.isEmpty()) {
             Log.w(TAG, "PUSH_SERVER_URL not configured — cannot fetch TURN credentials");
-            return false;
+            return FETCH_FAILED;
         }
 
         Request request = new Request.Builder()
@@ -147,14 +167,19 @@ public class TurnCredentialFetcher {
 
         try (Response httpResult = CLIENT.newCall(request).execute()) {
             if (!httpResult.isSuccessful()) {
-                Log.w(TAG, "TURN credential fetch failed with HTTP status " + httpResult.code());
-                return false;
+                int code = httpResult.code();
+                Log.w(TAG, "TURN credential fetch failed with HTTP status " + code);
+                return (code == 401 || code == 403) ? FETCH_AUTH_ERROR : FETCH_FAILED;
             }
 
             String body = httpResult.body() != null ? httpResult.body().string() : "{}";
             JSONObject json = new JSONObject(body);
 
             JSONArray urlsArr = json.getJSONArray("urls");
+            if (urlsArr.length() == 0) {
+                Log.w(TAG, "TURN credential response contained empty urls list");
+                return FETCH_FAILED;
+            }
             String[] urls = new String[urlsArr.length()];
             for (int i = 0; i < urlsArr.length(); i++) urls[i] = urlsArr.getString(i);
 
@@ -163,11 +188,11 @@ public class TurnCredentialFetcher {
 
             TurnCredentialCache.get().set(urls, username, credential);
             Log.d(TAG, "TURN credentials cached — " + urls.length + " URL(s)");
-            return true;
+            return FETCH_OK;
 
         } catch (Exception e) {
             Log.w(TAG, "TURN credential fetch attempt failed: " + com.duoshield.app.util.LogRedact.error(e));
-            return false;
+            return FETCH_FAILED;
         }
     }
 }
