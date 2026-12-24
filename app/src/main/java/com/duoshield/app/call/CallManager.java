@@ -105,6 +105,12 @@ public class CallManager {
          * they are already in another active call.
          */
         default void onCallBusy() { }
+
+        /**
+         * Fired when ICE transitions to DISCONNECTED (reconnecting = true) and clears once
+         * ICE recovers or the call terminates (reconnecting = false).
+         */
+        default void onReconnectingChanged(boolean reconnecting) { }
     }
 
     public enum CallState {
@@ -113,7 +119,11 @@ public class CallManager {
 
     private final Context context;
     private final CallSignalRepository repo;
-    private CallListener listener;
+    private volatile CallListener listener;
+    private final Object stateLock = new Object();
+    private final Object cleanupLock = new Object();
+    private volatile boolean iceRestartInFlight = false;
+    private final java.util.concurrent.atomic.AtomicBoolean cameraSwitching = new java.util.concurrent.atomic.AtomicBoolean(false);
 
     private EglBase eglBase;
     private PeerConnectionFactory factory;
@@ -142,7 +152,7 @@ public class CallManager {
      * True while the front (selfie) camera is active. Drives local-preview mirroring: the
      * self-view is mirrored on the front camera and un-mirrored on the rear one.
      */
-    private boolean isFrontCamera = true;
+    private volatile boolean isFrontCamera = true;
 
     // ── Synced duration timer state ───────────────────────────────────────────
     /**
@@ -209,7 +219,7 @@ public class CallManager {
     private boolean callDocCreated = false;
     private boolean remoteDescSet = false;
     /** Guards against double-processing an answer snapshot while the E2EE key resolves. */
-    private boolean answerProcessing = false;
+    private volatile boolean answerProcessing = false;
     /** Wire SDP of the most-recently applied ICE-restart offer — prevents double-applying. */
     private String lastRestartOfferSdp = null;
     /** Wire SDP of the most-recently applied answer — allows applying a fresh answer after ICE restart. */
@@ -222,7 +232,7 @@ public class CallManager {
     private volatile boolean cleanedUp = false;
     private final List<KeyWaiter> signalingKeyWaiters = new ArrayList<>();
 
-    private CallState currentState = CallState.IDLE;
+    private volatile CallState currentState = CallState.IDLE;
 
     // ── Bandwidth tracking ───────────────────────────────────────────��────────
     /** Interval between WebRTC stats polls while connected. */
@@ -277,22 +287,32 @@ public class CallManager {
             // The caller re-offers; the callee re-answers. This recovers from transient
             // network changes (WiFi→LTE hand-off, brief VPN reconnection, etc.).
             if (isCaller) {
+                PeerConnection pc = peerConnection;
+                if (pc == null || cleanedUp || iceRestartInFlight
+                        || pc.signalingState() != PeerConnection.SignalingState.STABLE) {
+                    return;
+                }
+                iceRestartInFlight = true;
                 // Caller side: create a new offer with iceRestart=true
                 MediaConstraints restartConstraints = new MediaConstraints();
                 restartConstraints.mandatory.add(
                         new MediaConstraints.KeyValuePair("IceRestart", "true"));
                 // Do NOT add OfferToReceiveAudio/Video — see createAnswer() for why.
                 // Transceivers are already established; only the ICE credentials change.
-                peerConnection.createOffer(new SdpObserver() {
+                pc.createOffer(new SdpObserver() {
                     @Override public void onCreateSuccess(SessionDescription rawSdp) {
+                        PeerConnection curPc = peerConnection;
+                        if (curPc == null || cleanedUp) { iceRestartInFlight = false; return; }
                         // Keep the restart offer on the same tuned parameters as the original.
                         SessionDescription sdp = new SessionDescription(
                                 rawSdp.type, tuneSdpForQuality(rawSdp.description));
-                        peerConnection.setLocalDescription(new SdpObserver() {
+                        curPc.setLocalDescription(new SdpObserver() {
                             @Override public void onCreateSuccess(SessionDescription s) {}
                             @Override public void onSetSuccess() {
                                 // Encrypt and write the restart offer so DTLS fingerprints stay E2EE.
                                 withSignalingKey(key -> {
+                                    iceRestartInFlight = false;
+                                    if (cleanedUp) return;
                                     try {
                                         String enc = CallSignalingCrypto.encrypt(
                                                 key, callId, callerUid(), calleeUid(),
@@ -302,19 +322,24 @@ public class CallManager {
                                         Log.e(TAG, "Failed encrypting ICE restart offer ("
                                                 + com.duoshield.app.util.LogRedact.error(ex) + ")");
                                     }
-                                }, () -> Log.e(TAG, "Signaling key unavailable for ICE restart offer"));
+                                }, () -> {
+                                    iceRestartInFlight = false;
+                                    Log.e(TAG, "Signaling key unavailable for ICE restart offer");
+                                });
                             }
-                            @Override public void onCreateFailure(String s) {}
+                            @Override public void onCreateFailure(String s) { iceRestartInFlight = false; }
                             @Override public void onSetFailure(String s) {
+                                iceRestartInFlight = false;
                                 Log.w(TAG, "ICE restart setLocal failed");
                             }
                         }, sdp);
                     }
                     @Override public void onSetSuccess() {}
                     @Override public void onCreateFailure(String s) {
+                        iceRestartInFlight = false;
                         Log.w(TAG, "ICE restart createOffer failed");
                     }
-                    @Override public void onSetFailure(String s) {}
+                    @Override public void onSetFailure(String s) { iceRestartInFlight = false; }
                 }, restartConstraints);
             } else {
                 // Callee side: the caller will push a new offer; we just wait for it.
@@ -332,16 +357,23 @@ public class CallManager {
      */
     private static final long CONNECTION_TIMEOUT_MS = 60_000L;
     private final Handler  connectionTimeoutHandler  = new Handler(Looper.getMainLooper());
-    private final Runnable connectionTimeoutRunnable = () -> {
-        if (currentState != CallState.CONNECTED
-                && currentState != CallState.ENDED
-                && currentState != CallState.FAILED) {
-            Log.w(TAG, "Connection timed out after " + CONNECTION_TIMEOUT_MS / 1000 + "s");
-            setState(CallState.FAILED);
-            if (listener != null) {
-                listener.onError("Call connection timed out — check your network");
+    private final Runnable connectionTimeoutRunnable = new Runnable() {
+        @Override
+        public void run() {
+            if (currentState != CallState.CONNECTED
+                    && currentState != CallState.ENDED
+                    && currentState != CallState.FAILED) {
+                Log.w(TAG, "Connection timed out after " + CONNECTION_TIMEOUT_MS / 1000 + "s");
+                if (callId != null && !callId.isEmpty()) {
+                    repo.writeStatusAndDelete(callId, "timeout", "timeout");
+                }
+                setState(CallState.FAILED);
+                CallListener l = listener;
+                if (l != null) {
+                    l.onError("Call connection timed out — check your network");
+                }
+                cleanup(true);
             }
-            cleanup(true);
         }
     };
 
@@ -696,20 +728,31 @@ public class CallManager {
                         || s == PeerConnection.IceConnectionState.COMPLETED) {
                     // Cancel any pending ICE-restart timer — we're good again.
                     iceRestartHandler.removeCallbacks(iceRestartRunnable);
+                    iceRestartInFlight = false;
+                    CallListener l = listener;
+                    if (l != null) mainHandler.post(() -> l.onReconnectingChanged(false));
                     setState(CallState.CONNECTED);
                 } else if (s == PeerConnection.IceConnectionState.FAILED) {
                     iceRestartHandler.removeCallbacks(iceRestartRunnable);
+                    iceRestartInFlight = false;
+                    CallListener l = listener;
+                    if (l != null) mainHandler.post(() -> l.onReconnectingChanged(false));
                     setState(CallState.FAILED);
-                    if (listener != null) listener.onError("Call failed — network unavailable");
+                    if (l != null) l.onError("Call failed — network unavailable");
                 } else if (s == PeerConnection.IceConnectionState.DISCONNECTED) {
                     // Schedule an ICE restart if the connection does not recover on its own.
                     // WhatsApp / Signal both use a ~5-second grace period before restarting.
                     Log.w(TAG, "ICE disconnected — scheduling restart in "
                             + ICE_RESTART_DELAY_MS + " ms");
+                    CallListener l = listener;
+                    if (l != null) mainHandler.post(() -> l.onReconnectingChanged(true));
                     iceRestartHandler.removeCallbacks(iceRestartRunnable);
                     iceRestartHandler.postDelayed(iceRestartRunnable, ICE_RESTART_DELAY_MS);
                 } else if (s == PeerConnection.IceConnectionState.CLOSED) {
                     iceRestartHandler.removeCallbacks(iceRestartRunnable);
+                    iceRestartInFlight = false;
+                    CallListener l = listener;
+                    if (l != null) mainHandler.post(() -> l.onReconnectingChanged(false));
                 }
             }
 
@@ -1029,10 +1072,10 @@ public class CallManager {
                 return;
             }
             answerProcessing = true;
-            lastAnswerSdp = wireSdp;
             withSignalingKey(key -> {
                 answerProcessing = false;
-                if (peerConnection == null || currentState == CallState.ENDED
+                PeerConnection curPc = peerConnection;
+                if (curPc == null || cleanedUp || currentState == CallState.ENDED
                         || currentState == CallState.FAILED) return;
                 String plainAnswer;
                 try {
@@ -1046,12 +1089,13 @@ public class CallManager {
                     return;
                 }
                 boolean firstAnswer = !remoteDescSet;
-                remoteDescSet = true;
                 if (firstAnswer) setState(CallState.CONNECTING);
                 SessionDescription remoteSdp = new SessionDescription(SessionDescription.Type.ANSWER, plainAnswer);
-                peerConnection.setRemoteDescription(new SdpObserver() {
+                curPc.setRemoteDescription(new SdpObserver() {
                     @Override public void onCreateSuccess(SessionDescription s) {}
                     @Override public void onSetSuccess() {
+                        lastAnswerSdp = wireSdp;
+                        remoteDescSet = true;
                         drainPendingCandidates();
                     }
                     @Override public void onCreateFailure(String s) {}
@@ -1087,18 +1131,44 @@ public class CallManager {
         createLocalTracks(video);
 
         repo.callRef(callId).get().addOnSuccessListener(snap -> {
+            if (cleanedUp || currentState == CallState.ENDED || currentState == CallState.FAILED) return;
             if (!snap.exists()) {
                 setState(CallState.FAILED);
-                if (listener != null) listener.onError("Call no longer available");
+                CallListener l = listener;
+                if (l != null) l.onError("Call no longer available");
                 return;
             }
-            partnerUid = snap.getString("callerId");
+            String callerId = snap.getString("callerId");
+            if (callerId == null || callerId.isEmpty()) {
+                Log.e(TAG, "acceptCall: call doc missing callerId");
+                setState(CallState.FAILED);
+                CallListener l = listener;
+                if (l != null) l.onError("Invalid call invitation");
+                cleanup(true);
+                return;
+            }
+            partnerUid = callerId;
+            // Attach candidate and status listeners only after partnerUid is resolved so
+            // early caller ICE candidates never hit withSignalingKey() with partnerUid == null.
+            listenForCallerCandidates();
+            listenForCallStatus();
+
             Object offerObj = snap.get("offer");
-            if (!(offerObj instanceof java.util.Map)) return;
+            if (!(offerObj instanceof java.util.Map)) {
+                setState(CallState.FAILED);
+                CallListener l = listener;
+                if (l != null) l.onError("Call offer unavailable");
+                return;
+            }
             @SuppressWarnings("unchecked")
             java.util.Map<String, Object> offer = (java.util.Map<String, Object>) offerObj;
             String wireOfferSdp = (String) offer.get("sdp");
-            if (wireOfferSdp == null || wireOfferSdp.isEmpty()) return;
+            if (wireOfferSdp == null || wireOfferSdp.isEmpty()) {
+                setState(CallState.FAILED);
+                CallListener l = listener;
+                if (l != null) l.onError("Call offer unavailable");
+                return;
+            }
 
             if (!CallSignalingCrypto.isEncrypted(wireOfferSdp)) {
                 Log.e(TAG, "Rejected unencrypted SDP offer");
@@ -1106,7 +1176,8 @@ public class CallManager {
                 return;
             }
             withSignalingKey(key -> {
-                if (peerConnection == null || currentState == CallState.ENDED
+                PeerConnection curPc = peerConnection;
+                if (curPc == null || cleanedUp || currentState == CallState.ENDED
                         || currentState == CallState.FAILED) return;
                 String plainOffer;
                 try {
@@ -1120,7 +1191,7 @@ public class CallManager {
                     return;
                 }
                 SessionDescription remoteSdp = new SessionDescription(SessionDescription.Type.OFFER, plainOffer);
-                peerConnection.setRemoteDescription(new SdpObserver() {
+                curPc.setRemoteDescription(new SdpObserver() {
                     @Override public void onCreateSuccess(SessionDescription s) {}
                     @Override public void onSetSuccess() {
                         remoteDescSet = true;
@@ -1133,10 +1204,13 @@ public class CallManager {
                     }
                 }, remoteSdp);
             }, () -> failSignalingCrypto("Call encryption verification failed"));
+        }).addOnFailureListener(e -> {
+            if (cleanedUp || currentState == CallState.ENDED || currentState == CallState.FAILED) return;
+            Log.e(TAG, "Failed to fetch call offer (" + com.duoshield.app.util.LogRedact.error(e) + ")");
+            setState(CallState.FAILED);
+            CallListener l = listener;
+            if (l != null) l.onError("Could not connect to call — check your network");
         });
-
-        listenForCallerCandidates();
-        listenForCallStatus();
     }
 
     // ─── SDP quality tuning ─────────────────���─────────────────────────────────
@@ -1338,7 +1412,6 @@ public class CallManager {
                 String wireRestart = (String) restartOffer.get("sdp");
                 if (wireRestart != null && !wireRestart.isEmpty()
                         && !wireRestart.equals(lastRestartOfferSdp)) {
-                    lastRestartOfferSdp = wireRestart;
                     if (!CallSignalingCrypto.isEncrypted(wireRestart)) {
                         Log.e(TAG, "Rejected unencrypted ICE restart offer");
                         failSignalingCrypto("Call encryption verification failed");
@@ -1362,7 +1435,10 @@ public class CallManager {
                                 new SessionDescription(SessionDescription.Type.OFFER, plainRestart);
                         peerConnection.setRemoteDescription(new SdpObserver() {
                             @Override public void onCreateSuccess(SessionDescription s) {}
-                            @Override public void onSetSuccess() { createAnswer(); }
+                            @Override public void onSetSuccess() {
+                                lastRestartOfferSdp = wireRestart;
+                                createAnswer();
+                            }
                             @Override public void onCreateFailure(String s) {}
                             @Override public void onSetFailure(String s) {
                                 Log.w(TAG, "ICE restart setRemoteDesc (callee) failed");
@@ -1580,23 +1656,31 @@ public class CallManager {
 
     public void flipCamera() {
         if (!(videoCapturer instanceof CameraVideoCapturer)) return;
+        if (!cameraSwitching.compareAndSet(false, true)) return;
         // A real switch handler is required so the local preview's mirroring follows the
         // active camera. Passing null (the old behaviour) left the self-view mirrored for the
         // rear camera, which reversed text and made the preview look wrong.
-        ((CameraVideoCapturer) videoCapturer).switchCamera(
-                new CameraVideoCapturer.CameraSwitchHandler() {
-                    @Override
-                    public void onCameraSwitchDone(boolean isFrontFacing) {
-                        isFrontCamera = isFrontFacing;
-                        CallListener l = listener;
-                        if (l != null) mainHandler.post(() -> l.onLocalMirrorChanged(isFrontFacing));
-                    }
+        try {
+            ((CameraVideoCapturer) videoCapturer).switchCamera(
+                    new CameraVideoCapturer.CameraSwitchHandler() {
+                        @Override
+                        public void onCameraSwitchDone(boolean isFrontFacing) {
+                            isFrontCamera = isFrontFacing;
+                            cameraSwitching.set(false);
+                            CallListener l = listener;
+                            if (l != null) mainHandler.post(() -> l.onLocalMirrorChanged(isFrontFacing));
+                        }
 
-                    @Override
-                    public void onCameraSwitchError(String error) {
-                        Log.w(TAG, "Camera switch failed");
-                    }
-                });
+                        @Override
+                        public void onCameraSwitchError(String error) {
+                            cameraSwitching.set(false);
+                            Log.w(TAG, "Camera switch failed");
+                        }
+                    });
+        } catch (RuntimeException e) {
+            cameraSwitching.set(false);
+            Log.w(TAG, "Camera switch threw (" + com.duoshield.app.util.LogRedact.error(e) + ")");
+        }
     }
 
     /**
@@ -1621,13 +1705,15 @@ public class CallManager {
     // ─── Hangup / cleanup ────────────────────────────────────────────────────
 
     public void hangup() {
-        if (currentState == CallState.IDLE || currentState == CallState.ENDED) return;
+        if (currentState == CallState.IDLE || currentState == CallState.ENDED
+                || currentState == CallState.FAILED) return;
         repo.writeStatusAndDelete(callId, "ended", "hangup");
         setState(CallState.ENDED);
         cleanup(true);
     }
 
     public void declineCall(String callId) {
+        if (currentState == CallState.ENDED || currentState == CallState.FAILED) return;
         this.callId = callId;
         repo.writeStatusAndDelete(callId, "declined", "declined");
         setState(CallState.ENDED);
@@ -1635,6 +1721,7 @@ public class CallManager {
     }
 
     public void timeoutCall(String callId) {
+        if (currentState == CallState.ENDED || currentState == CallState.FAILED) return;
         this.callId = callId;
         repo.writeStatusAndDelete(callId, "timeout", "timeout");
         setState(CallState.ENDED);
@@ -1653,18 +1740,22 @@ public class CallManager {
     }
 
     private void cleanup(boolean releasePc) {
-        connectionTimeoutHandler.removeCallbacks(connectionTimeoutRunnable);
-        iceRestartHandler.removeCallbacks(iceRestartRunnable);
-        anchorFallbackHandler.removeCallbacksAndMessages(null);
-        if (callDocListener != null) { callDocListener.remove(); callDocListener = null; }
-        if (remoteCandidateListener != null) { remoteCandidateListener.remove(); remoteCandidateListener = null; }
-        if (!releasePc) return;
+        synchronized (cleanupLock) {
+            connectionTimeoutHandler.removeCallbacks(connectionTimeoutRunnable);
+            iceRestartHandler.removeCallbacks(iceRestartRunnable);
+            statsHandler.removeCallbacks(statsPollRunnable);
+            anchorFallbackHandler.removeCallbacksAndMessages(null);
+            iceRestartInFlight = false;
+            cameraSwitching.set(false);
+            if (callDocListener != null) { callDocListener.remove(); callDocListener = null; }
+            if (remoteCandidateListener != null) { remoteCandidateListener.remove(); remoteCandidateListener = null; }
+            if (!releasePc) return;
 
-        synchronized (signalingKeyLock) {
-            cleanedUp = true;
-            signalingKeyResolving = false;
-            signalingKeyWaiters.clear();
-        }
+            synchronized (signalingKeyLock) {
+                cleanedUp = true;
+                signalingKeyResolving = false;
+                signalingKeyWaiters.clear();
+            }
 
         // Stop handing these tracks out before they are disposed below — a secondary screen
         // that renders a disposed track crashes in native code.
@@ -1703,21 +1794,25 @@ public class CallManager {
             audioDeviceModule = null;
         }
         if (eglBase != null) { eglBase.release(); eglBase = null; }
+        }
     }
 
     private void setState(CallState state) {
         if (state == null) return;
-        // Terminal calls cannot be resurrected by a late ICE, SDP, or Firestore callback.
-        // This is especially important after cleanup(), when a queued callback may still
-        // arrive from a WebRTC or listener thread.
-        if ((currentState == CallState.ENDED || currentState == CallState.FAILED)
-                && state != currentState) {
-            Log.d(TAG, "Ignoring late state " + state + " after " + currentState);
-            return;
+        synchronized (stateLock) {
+            // Terminal calls cannot be resurrected by a late ICE, SDP, or Firestore callback.
+            // This is especially important after cleanup(), when a queued callback may still
+            // arrive from a WebRTC or listener thread.
+            if ((currentState == CallState.ENDED || currentState == CallState.FAILED)
+                    && state != currentState) {
+                Log.d(TAG, "Ignoring late state " + state + " after " + currentState);
+                return;
+            }
+            if (currentState == state) return;
+            currentState = state;
         }
-        if (currentState == state) return;
-        currentState = state;
-        if (listener != null) listener.onCallStateChanged(state);
+        CallListener l = listener;
+        if (l != null) l.onCallStateChanged(state);
 
         if (state == CallState.CONNECTED) {
             // Cancel the connection watchdog — we made it.

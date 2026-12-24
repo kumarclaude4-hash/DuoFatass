@@ -1,28 +1,54 @@
 <?xml version="1.0" encoding="utf-8"?>
 <LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
     xmlns:app="http://schemas.android.com/apk/res-auto"
+    android:id="@+id/incomingCallRoot"
     android:layout_width="match_parent"
     android:layout_height="match_parent"
     android:orientation="vertical"
     android:gravity="center_horizontal"
-    android:background="#0D1118">
+    android:background="@color/ds_call_canvas">
 
-    <View android:layout_width="0dp" android:layout_height="0dp"
+    <View
+        android:layout_width="0dp"
+        android:layout_height="0dp"
         android:layout_weight="1" />
 
-    <!-- Avatar -->
+    <!-- Avatar with animated Meet-style pulse rings -->
     <FrameLayout
-        android:layout_width="128dp"
-        android:layout_height="128dp">
+        android:layout_width="184dp"
+        android:layout_height="184dp"
+        android:clipChildren="false"
+        android:clipToPadding="false">
+
+        <View
+            android:id="@+id/incomingPulseOuter"
+            android:layout_width="168dp"
+            android:layout_height="168dp"
+            android:layout_gravity="center"
+            android:background="@drawable/bg_call_avatar_pulse"
+            android:alpha="0"
+            android:importantForAccessibility="no" />
+
+        <View
+            android:id="@+id/incomingPulseInner"
+            android:layout_width="148dp"
+            android:layout_height="148dp"
+            android:layout_gravity="center"
+            android:background="@drawable/bg_call_avatar_pulse"
+            android:alpha="0"
+            android:importantForAccessibility="no" />
+
         <TextView
             android:id="@+id/tvIncomingAvatarInitial"
             android:layout_width="128dp"
             android:layout_height="128dp"
+            android:layout_gravity="center"
             android:gravity="center"
             android:textColor="#FFFFFF"
             android:textSize="52sp"
             android:textStyle="bold"
             android:background="@drawable/bg_avatar_circle"
+            android:elevation="4dp"
             android:text="?" />
     </FrameLayout>
 
@@ -34,25 +60,33 @@
         android:textColor="#FFFFFF"
         android:textSize="28sp"
         android:textStyle="bold"
-        android:layout_marginTop="24dp" />
+        android:maxLines="1"
+        android:ellipsize="end"
+        android:paddingStart="24dp"
+        android:paddingEnd="24dp"
+        android:layout_marginTop="20dp" />
 
     <TextView
         android:id="@+id/tvIncomingCallType"
         android:layout_width="wrap_content"
         android:layout_height="wrap_content"
         android:text="Incoming voice call"
-        android:textColor="#99FFFFFF"
-        android:textSize="15sp"
-        android:layout_marginTop="10dp" />
+        android:textColor="#E6FFFFFF"
+        android:textSize="14sp"
+        android:paddingStart="14dp"
+        android:paddingEnd="14dp"
+        android:paddingTop="6dp"
+        android:paddingBottom="6dp"
+        android:background="@drawable/bg_call_chip"
+        android:layout_marginTop="12dp" />
 
-    <!-- UX-5: "🔒" emoji replaced with a real vector icon. The row is grouped so TalkBack
-         announces one "End-to-end encrypted" label rather than reading a lock glyph. -->
+    <!-- E2EE badge -->
     <LinearLayout
         android:layout_width="wrap_content"
         android:layout_height="wrap_content"
         android:orientation="horizontal"
         android:gravity="center_vertical"
-        android:layout_marginTop="8dp"
+        android:layout_marginTop="10dp"
         android:contentDescription="@string/encrypted_badge_desc">
 
         <ImageView
@@ -60,28 +94,31 @@
             android:layout_height="12dp"
             android:layout_marginEnd="5dp"
             android:src="@drawable/ic_lock"
-            app:tint="#4DFFFFFF"
+            app:tint="#66FFFFFF"
             android:importantForAccessibility="no" />
 
         <TextView
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
             android:text="@string/encrypted_badge_desc"
-            android:textColor="#4DFFFFFF"
+            android:textColor="#66FFFFFF"
             android:textSize="12sp"
             android:importantForAccessibility="no" />
     </LinearLayout>
 
-    <View android:layout_width="0dp" android:layout_height="0dp"
+    <View
+        android:layout_width="0dp"
+        android:layout_height="0dp"
         android:layout_weight="1" />
 
-    <!-- Accept / Decline buttons with accessible labels -->
+    <!-- Accept / Decline pill buttons -->
     <LinearLayout
+        android:id="@+id/incomingActionsBar"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
         android:orientation="horizontal"
         android:gravity="center"
-        android:paddingBottom="56dp"
+        android:paddingBottom="48dp"
         android:paddingStart="40dp"
         android:paddingEnd="40dp">
 
@@ -94,12 +131,13 @@
             android:gravity="center">
             <ImageView
                 android:id="@+id/btnDeclineCall"
-                android:layout_width="80dp"
-                android:layout_height="80dp"
+                android:layout_width="76dp"
+                android:layout_height="76dp"
                 android:src="@drawable/ic_call_end"
                 android:padding="20dp"
                 android:background="@drawable/bg_call_btn_red"
                 app:tint="#FFFFFF"
+                android:elevation="6dp"
                 android:clickable="true"
                 android:focusable="true"
                 android:contentDescription="Decline call" />
@@ -121,12 +159,13 @@
             android:gravity="center">
             <ImageView
                 android:id="@+id/btnAcceptCall"
-                android:layout_width="80dp"
-                android:layout_height="80dp"
+                android:layout_width="76dp"
+                android:layout_height="76dp"
                 android:src="@drawable/ic_call_phone"
                 android:padding="20dp"
                 android:background="@drawable/bg_call_btn_green"
                 app:tint="#FFFFFF"
+                android:elevation="6dp"
                 android:clickable="true"
                 android:focusable="true"
                 android:contentDescription="Accept call" />

@@ -73,7 +73,10 @@ public class InCallChatActivity extends AppCompatActivity {
     private List<DocumentSnapshot> lastSnapshots;
 
     private RecyclerView rvMessages;
+    private LinearLayoutManager messageLayoutManager;
     private EditText     etMessage;
+    private View         tvInCallEmpty;
+    private boolean      pendingScrollToBottom = true;
 
     // ── Floating call PiP ─────────────────────────────────────────────────────
     private FrameLayout         pipContainer;
@@ -82,6 +85,8 @@ public class InCallChatActivity extends AppCompatActivity {
     private ImageView           ivPipMuteBadge;
     private TextView            tvPipLabel;
     private TextView            tvPipPartnerLabel;
+    private TextView            tvPipLocalInitial;
+    private TextView            tvPipRemoteInitial;
 
     // ── System Picture-in-Picture (Home from this screen on a video call) ─────
     private View                    chatColumn;
@@ -273,9 +278,8 @@ public class InCallChatActivity extends AppCompatActivity {
     }
 
     /**
-     * In the system window only the partner's video is shown: the chat column is hidden and the
-     * floating call tile is stretched over the whole window with the local half removed. All of
-     * it is put back when the window expands.
+     * In the system window the 1:1 split tile (local left, partner right) fills the entire
+     * 16:9 PiP window while the chat column is hidden. Everything is restored on expand.
      */
     private void applyPipUi(boolean inPip) {
         if (pipContainer == null) return;
@@ -301,7 +305,8 @@ public class InCallChatActivity extends AppCompatActivity {
             pipContainer.setTranslationY(0f);
             pipContainer.setElevation(0f);
             if (chatColumn != null)        chatColumn.setVisibility(View.GONE);
-            if (pipLocalContainer != null) pipLocalContainer.setVisibility(View.GONE);
+            if (pipLocalContainer != null) pipLocalContainer.setVisibility(View.VISIBLE);
+            if (tvPipPartnerLabel != null) tvPipPartnerLabel.setMaxWidth(Integer.MAX_VALUE);
             syncPip();                                   // make sure the remote sink is attached
             pipHandler.removeCallbacks(pipRefresh);
             pipHandler.postDelayed(pipRefresh, 1_000L);  // notice the call ending while floating
@@ -315,6 +320,9 @@ public class InCallChatActivity extends AppCompatActivity {
             }
             if (chatColumn != null)        chatColumn.setVisibility(View.VISIBLE);
             if (pipLocalContainer != null) pipLocalContainer.setVisibility(View.VISIBLE);
+            if (tvPipPartnerLabel != null) {
+                tvPipPartnerLabel.setMaxWidth(Math.round(76f * getResources().getDisplayMetrics().density));
+            }
             syncPip();
         }
     }
@@ -340,16 +348,17 @@ public class InCallChatActivity extends AppCompatActivity {
     // ── View setup ────────────────────────────────────────────────────────────
 
     private void bindViews() {
-        rvMessages = findViewById(R.id.rvInCallMessages);
-        etMessage  = findViewById(R.id.etInCallMessage);
+        rvMessages    = findViewById(R.id.rvInCallMessages);
+        etMessage     = findViewById(R.id.etInCallMessage);
+        tvInCallEmpty = findViewById(R.id.tvInCallEmpty);
 
         // RecyclerView — stack from end so newest messages appear at the bottom
         adapter = new InCallChatAdapter(messages, partnerName);
-        LinearLayoutManager llm = new LinearLayoutManager(this);
-        llm.setStackFromEnd(true);
+        messageLayoutManager = new LinearLayoutManager(this);
+        messageLayoutManager.setStackFromEnd(true);
         DevicePerformanceTier tier = DevicePerformanceTier.effectiveTier(this);
-        llm.setInitialPrefetchItemCount(tier.recyclerViewPrefetchCount());
-        rvMessages.setLayoutManager(llm);
+        messageLayoutManager.setInitialPrefetchItemCount(tier.recyclerViewPrefetchCount());
+        rvMessages.setLayoutManager(messageLayoutManager);
         rvMessages.setHasFixedSize(true);
         rvMessages.setItemViewCacheSize(tier.recyclerViewCacheSize());
         rvMessages.setAdapter(adapter);
@@ -410,6 +419,8 @@ public class InCallChatActivity extends AppCompatActivity {
         ivPipMuteBadge      = findViewById(R.id.ivPipMuteBadge);
         tvPipLabel          = findViewById(R.id.tvPipLabel);
         tvPipPartnerLabel   = findViewById(R.id.tvPipPartnerLabel);
+        tvPipLocalInitial   = findViewById(R.id.tvPipLocalInitial);
+        tvPipRemoteInitial  = findViewById(R.id.tvPipRemoteInitial);
         if (pipContainer == null || pipVideoView == null || pipSelfVideoView == null) return;
 
         if (!isVideo) {
@@ -426,10 +437,12 @@ public class InCallChatActivity extends AppCompatActivity {
             return;
         }
 
+        pipVideoView.setZOrderMediaOverlay(true);
         pipVideoView.init(egl.getEglBaseContext(), null);
         pipVideoView.setScalingType(RendererCommon.ScalingType.SCALE_ASPECT_FILL);
         pipVideoView.setEnableHardwareScaler(true);
 
+        pipSelfVideoView.setZOrderMediaOverlay(true);
         pipSelfVideoView.init(egl.getEglBaseContext(), null);
         pipSelfVideoView.setScalingType(RendererCommon.ScalingType.SCALE_ASPECT_FILL);
         pipSelfVideoView.setEnableHardwareScaler(true);
@@ -437,12 +450,15 @@ public class InCallChatActivity extends AppCompatActivity {
 
         if (tvPipLabel != null) tvPipLabel.setText("You");
         if (tvPipPartnerLabel != null) tvPipPartnerLabel.setText(partnerName);
+        if (tvPipRemoteInitial != null && partnerName != null && !partnerName.trim().isEmpty()) {
+            tvPipRemoteInitial.setText(partnerName.trim().substring(0, 1).toUpperCase(java.util.Locale.US));
+        }
 
         setupPipGestures();
     }
 
     /**
-     * Drag the complete 1:1 tile to reposition it.
+     * Drag the complete 1:1 tile to reposition it, or tap it to return straight to the full call.
      *
      * <p>Free-float rather than corner-snapping: this window shares the screen with a message
      * list and an input row, so the user needs to be able to park it anywhere that is not
@@ -457,6 +473,7 @@ public class InCallChatActivity extends AppCompatActivity {
         final float threshold = 8f * getResources().getDisplayMetrics().density;
 
         pipContainer.setOnTouchListener((v, event) -> {
+            if (isInPictureInPictureMode()) return false;
             switch (event.getActionMasked()) {
                 case MotionEvent.ACTION_DOWN:
                     offX[0]    = v.getX() - event.getRawX();
@@ -474,15 +491,23 @@ public class InCallChatActivity extends AppCompatActivity {
                     }
                     if (dragged[0]) {
                         View parent = (View) v.getParent();
-                        v.setX(Math.max(0, Math.min(event.getRawX() + offX[0],
-                                parent.getWidth() - v.getWidth())));
-                        v.setY(Math.max(0, Math.min(event.getRawY() + offY[0],
-                                parent.getHeight() - v.getHeight())));
+                        float pad = 8f * getResources().getDisplayMetrics().density;
+                        float maxX = Math.max(pad, parent.getWidth() - v.getWidth() - pad);
+                        float maxY = Math.max(pad, parent.getHeight() - v.getHeight() - pad);
+                        v.setX(Math.max(pad, Math.min(event.getRawX() + offX[0], maxX)));
+                        v.setY(Math.max(pad, Math.min(event.getRawY() + offY[0], maxY)));
                     }
                     return true;
                 }
 
                 case MotionEvent.ACTION_UP:
+                    if (!dragged[0]) {
+                        // Tap on floating video returns straight to the full call screen (Meet-style).
+                        v.performClick();
+                        finish();
+                    }
+                    return true;
+
                 case MotionEvent.ACTION_CANCEL:
                     return true;
             }
@@ -509,27 +534,36 @@ public class InCallChatActivity extends AppCompatActivity {
             return;
         }
 
-        VideoTrack local  = call.getLocalVideoTrack();
-        VideoTrack remote = call.getRemoteVideoTrack();
-        if (local == null && remote == null) {
-            detachPipSink();
-            pipContainer.setVisibility(View.GONE);
-            return;
-        }
+        CallSession s = CallSession.current();
+        VideoTrack rawLocal  = call.getLocalVideoTrack();
+        VideoTrack rawRemote = call.getRemoteVideoTrack();
+        boolean localCamOff  = (s != null && s.isCameraOff()) || rawLocal == null || !rawLocal.enabled();
+        boolean remoteCamOff = (s != null && s.isRemoteCameraOff()) || rawRemote == null;
+        VideoTrack local  = localCamOff ? null : rawLocal;
+        VideoTrack remote = remoteCamOff ? null : rawRemote;
 
-        if (!attachPipSink(true, local)) return;
+        attachPipSink(true, local);
         attachPipSink(false, remote);
 
         // Role never changes: local is mirrored on the left, partner is unmirrored on the right.
         pipVideoView.setMirror(call.isFrontCamera());
+        pipVideoView.setVisibility(local != null ? View.VISIBLE : View.INVISIBLE);
+        if (tvPipLocalInitial != null) {
+            tvPipLocalInitial.setVisibility(local != null ? View.GONE : View.VISIBLE);
+        }
+
         pipSelfVideoView.setMirror(false);
+        pipSelfVideoView.setVisibility(remote != null ? View.VISIBLE : View.INVISIBLE);
+        if (tvPipRemoteInitial != null) {
+            tvPipRemoteInitial.setVisibility(remote != null ? View.GONE : View.VISIBLE);
+        }
+
         pipContainer.setVisibility(View.VISIBLE);
 
         if (tvPipLabel != null) tvPipLabel.setText("You");
         if (tvPipPartnerLabel != null) tvPipPartnerLabel.setText(partnerName);
         if (ivPipMuteBadge != null) {
-            ivPipMuteBadge.setVisibility(local != null && call.isMicMuted()
-                    ? View.VISIBLE : View.GONE);
+            ivPipMuteBadge.setVisibility(call.isMicMuted() ? View.VISIBLE : View.GONE);
         }
     }
 
@@ -605,6 +639,7 @@ public class InCallChatActivity extends AppCompatActivity {
         }
 
         etMessage.setText("");
+        pendingScrollToBottom = true;
 
         Map<String, Object> doc = new HashMap<>();
         doc.put("senderId", myUid);
@@ -681,9 +716,17 @@ public class InCallChatActivity extends AppCompatActivity {
 
         runOnUiThread(() -> {
             if (isFinishing() || isDestroyed()) return;
+            int prevCount = messages.size();
+            boolean nearBottom = prevCount == 0 || pendingScrollToBottom
+                    || (messageLayoutManager != null
+                        && messageLayoutManager.findLastVisibleItemPosition() >= prevCount - 2);
             adapter.submitMessages(updated);
-            if (!messages.isEmpty()) {
+            if (tvInCallEmpty != null) {
+                tvInCallEmpty.setVisibility(updated.isEmpty() ? View.VISIBLE : View.GONE);
+            }
+            if (!messages.isEmpty() && nearBottom) {
                 rvMessages.scrollToPosition(messages.size() - 1);
+                pendingScrollToBottom = false;
             }
         });
     }

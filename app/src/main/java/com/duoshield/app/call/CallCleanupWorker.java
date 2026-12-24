@@ -110,17 +110,36 @@ public class CallCleanupWorker extends Worker {
 
     private void deleteDocAndSubcollections(String callId) {
         FirebaseFirestore db = FirebaseFirestore.getInstance();
-        // Include "chat" — in-call ephemeral messages must also be swept.
+        // Include "chat" — in-call ephemeral messages must also be swept BEFORE
+        // deleting the parent doc so Firestore participant rules still authorise them.
         String[] subcollections = {"callerCandidates", "calleeCandidates", "chat"};
+        java.util.List<com.google.android.gms.tasks.Task<?>> subDeletes = new java.util.ArrayList<>();
         for (String sub : subcollections) {
-            db.collection("calls").document(callId).collection(sub).get()
-                    .addOnSuccessListener(snap -> {
-                        for (com.google.firebase.firestore.DocumentSnapshot d : snap.getDocuments()) {
-                            d.getReference().delete();
-                        }
-                    });
+            try {
+                com.google.firebase.firestore.QuerySnapshot snap = Tasks.await(
+                        db.collection("calls").document(callId).collection(sub).get(),
+                        30, TimeUnit.SECONDS);
+                for (com.google.firebase.firestore.DocumentSnapshot d : snap.getDocuments()) {
+                    subDeletes.add(d.getReference().delete());
+                }
+            } catch (InterruptedException ie) {
+                Thread.currentThread().interrupt();
+                return;
+            } catch (Exception ignored) { }
         }
-        db.collection("calls").document(callId).delete();
+        if (!subDeletes.isEmpty()) {
+            try {
+                Tasks.await(Tasks.whenAllComplete(subDeletes), 30, TimeUnit.SECONDS);
+            } catch (InterruptedException ie) {
+                Thread.currentThread().interrupt();
+                return;
+            } catch (Exception ignored) { }
+        }
+        try {
+            Tasks.await(db.collection("calls").document(callId).delete(), 30, TimeUnit.SECONDS);
+        } catch (InterruptedException ie) {
+            Thread.currentThread().interrupt();
+        } catch (Exception ignored) { }
     }
 
     public static void scheduleIfNeeded(Context ctx) {

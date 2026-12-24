@@ -1,24 +1,25 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- One row in the audio-output bottom sheet -->
 <LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
     xmlns:app="http://schemas.android.com/apk/res-auto"
     android:layout_width="match_parent"
     android:layout_height="wrap_content"
-    android:minHeight="64dp"
+    android:minHeight="56dp"
     android:orientation="horizontal"
     android:gravity="center_vertical"
-    android:paddingStart="20dp"
-    android:paddingEnd="20dp"
-    android:paddingTop="14dp"
-    android:paddingBottom="14dp"
+    android:paddingStart="16dp"
+    android:paddingEnd="16dp"
+    android:paddingTop="12dp"
+    android:paddingBottom="12dp"
+    android:layout_marginTop="2dp"
+    android:layout_marginBottom="2dp"
     android:background="?attr/selectableItemBackground">
 
     <ImageView
         android:id="@+id/ivAudioIcon"
-        android:layout_width="26dp"
-        android:layout_height="26dp"
+        android:layout_width="24dp"
+        android:layout_height="24dp"
         android:src="@drawable/ic_speaker_on"
-        app:tint="#F4F1FA" />
+        app:tint="#E8EAED" />
 
     <TextView
         android:id="@+id/tvAudioLabel"
@@ -27,16 +28,15 @@
         android:layout_weight="1"
         android:layout_marginStart="16dp"
         android:text="Speaker"
-        android:textColor="#F4F1FA"
-        android:textSize="16sp" />
+        android:textColor="#E8EAED"
+        android:textSize="15sp" />
 
-    <!-- Purple checkmark shown for the currently active device -->
     <ImageView
         android:id="@+id/ivAudioCheck"
         android:layout_width="22dp"
         android:layout_height="22dp"
         android:src="@drawable/ic_check"
-        app:tint="#9A81FF"
+        app:tint="@color/ds_call_btn_tonal_bg"
         android:visibility="gone"
         android:importantForAccessibility="no" />
 

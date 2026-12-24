@@ -197,6 +197,7 @@ public final class CallSession {
     public void setMuted(boolean m) {
         muted = m;
         manager.setMuted(m);
+        CallForegroundService.refresh(appCtx);
         UiHooks u = ui;
         if (u != null) u.onMuteChanged(m);
     }
@@ -243,8 +244,12 @@ public final class CallSession {
                     if (change == AudioManager.AUDIOFOCUS_LOSS_TRANSIENT
                             || change == AudioManager.AUDIOFOCUS_LOSS) {
                         manager.setMuted(true);
+                        UiHooks u = ui;
+                        if (u != null) main.post(() -> u.onMuteChanged(true));
                     } else if (change == AudioManager.AUDIOFOCUS_GAIN) {
                         manager.setMuted(muted);
+                        UiHooks u = ui;
+                        if (u != null) main.post(() -> u.onMuteChanged(muted));
                     }
                 })
                 .build();
@@ -285,7 +290,6 @@ public final class CallSession {
                 int state = intent.getIntExtra("state", -1);
                 if (state == 1) {
                     applyRouteKind(AudioRouteController.Kind.WIRED);
-                    speakerPreferred = false;
                 } else if (state == 0) {
                     if (!routes.ensureHeadsetIfConnected()) {
                         applyRouteKind(speakerPreferred
@@ -393,6 +397,7 @@ public final class CallSession {
 
         @Override public void onCallTimerAnchor(long callStartLocalMs) {
             callStartMs = callStartLocalMs;
+            CallForegroundService.refresh(appCtx);
             UiHooks u = ui;
             if (u != null) u.onCallTimerAnchor(callStartLocalMs);
         }
@@ -411,6 +416,11 @@ public final class CallSession {
         @Override public void onCallBusy() {
             UiHooks u = ui;
             if (u != null) u.onCallBusy();
+        }
+
+        @Override public void onReconnectingChanged(boolean reconnecting) {
+            UiHooks u = ui;
+            if (u != null) u.onReconnectingChanged(reconnecting);
         }
     };
 
@@ -486,10 +496,12 @@ public final class CallSession {
         if (routes != null) routes.endSession();
 
         CallManager.CallState st = manager.getCurrentState();
-        if (st != CallManager.CallState.ENDED && st != CallManager.CallState.FAILED) {
+        if (st != CallManager.CallState.IDLE
+                && st != CallManager.CallState.ENDED
+                && st != CallManager.CallState.FAILED) {
             manager.hangup();     // write "ended" to Firestore, then free native resources
         } else {
-            manager.release();    // remote ended it: still free the PeerConnection, camera, EGL
+            manager.release();    // idle or remote ended it: still free PeerConnection, camera, EGL
         }
 
         abandonAudioFocus();

@@ -4,6 +4,7 @@ import android.app.Activity;
 import android.graphics.Color;
 import android.os.Handler;
 import android.os.Looper;
+import android.text.TextUtils;
 import android.util.TypedValue;
 import android.view.Gravity;
 import android.view.View;
@@ -15,7 +16,7 @@ import androidx.core.view.ViewCompat;
 import androidx.core.view.WindowInsetsCompat;
 
 /**
- * "Tap to return to call · 2:05" strip across the top of every in-app screen while a call is
+ * "Return to call · Name · 2:05" strip across the top of every in-app screen while a call is
  * live — the way back in when the call is minimised and its screen is not in front.
  *
  * <p>Added to the activity's content frame at runtime so no layout needs to change. The content
@@ -31,8 +32,8 @@ import androidx.core.view.WindowInsetsCompat;
 public final class ReturnToCallBar {
 
     private static final String VIEW_TAG = "return_to_call_bar";
-    private static final int    BAR_DP   = 36;
-    private static final int    GREEN    = 0xFF1E9E5A;
+    private static final int    BAR_DP   = 38;
+    private static final int    GREEN    = 0xFF1E8E3E;
 
     /**
      * @return the bar, or {@code null} when there is no live call or nowhere to put it. The
@@ -56,6 +57,7 @@ public final class ReturnToCallBar {
     private boolean  dismissed;
 
     private int     origPaddingTop;
+    private int     appliedBarHeight;
     private boolean origClipToPadding;
 
     private final Runnable tick = new Runnable() {
@@ -96,7 +98,8 @@ public final class ReturnToCallBar {
         bar.setTypeface(bar.getTypeface(), android.graphics.Typeface.BOLD);
         bar.setGravity(Gravity.CENTER);
         bar.setSingleLine(true);
-        bar.setPadding(dp(12), overlap, dp(12), 0);
+        bar.setEllipsize(TextUtils.TruncateAt.END);
+        bar.setPadding(dp(16), overlap, dp(16), 0);
         bar.setContentDescription("Ongoing call. Tap to return to the call.");
         bar.setClickable(true);
         bar.setFocusable(true);
@@ -104,6 +107,7 @@ public final class ReturnToCallBar {
         ViewCompat.setElevation(bar, dp(8));
 
         origPaddingTop    = content.getPaddingTop();
+        appliedBarHeight  = barHeight;
         origClipToPadding = isClipToPadding();
         setClipToPadding(false);
         content.setPadding(content.getPaddingLeft(), origPaddingTop + barHeight,
@@ -116,18 +120,31 @@ public final class ReturnToCallBar {
         content.addView(bar, lp);
 
         refreshText();
+        bar.setAlpha(0f);
+        bar.animate().alpha(1f).setDuration(180).start();
         handler.postDelayed(tick, 1_000L);
     }
 
     private void refreshText() {
         if (bar == null) return;
         CallSession s = CallSession.current();
-        long start = s != null ? s.callStartMs() : 0;
-        String text = "Tap to return to call";
-        if (start > 0) {
-            text += "  ·  " + CallSessionPolicy.formatDuration(System.currentTimeMillis() - start);
+        if (s == null) {
+            bar.setText("Tap to return to call");
+            return;
         }
-        bar.setText(text);
+        StringBuilder sb = new StringBuilder();
+        sb.append(s.isVideo() ? "Video call" : "Voice call");
+        if (s.partnerName != null && !s.partnerName.trim().isEmpty()) {
+            sb.append(" · ").append(s.partnerName.trim());
+        }
+        long start = s.callStartMs();
+        if (start > 0) {
+            sb.append(" · ").append(CallSessionPolicy.formatDuration(System.currentTimeMillis() - start));
+        }
+        if (s.isMuted()) {
+            sb.append(" · Muted");
+        }
+        bar.setText(sb.toString());
     }
 
     /** Removes the bar and gives the content frame its original padding back. Idempotent. */
@@ -136,15 +153,18 @@ public final class ReturnToCallBar {
         dismissed = true;
         handler.removeCallbacksAndMessages(null);
         if (bar == null) return;                       // install() never ran
+        bar.animate().cancel();
         content.removeView(bar);
-        content.setPadding(content.getPaddingLeft(), origPaddingTop,
+        int restoredTop = Math.max(origPaddingTop, content.getPaddingTop() - appliedBarHeight);
+        content.setPadding(content.getPaddingLeft(), restoredTop,
                 content.getPaddingRight(), content.getPaddingBottom());
         setClipToPadding(origClipToPadding);
+        appliedBarHeight = 0;
         bar = null;
     }
 
     private boolean isClipToPadding() {
-        return content instanceof ViewGroup && content.getClipToPadding();
+        return content.getClipToPadding();
     }
 
     private void setClipToPadding(boolean clip) {

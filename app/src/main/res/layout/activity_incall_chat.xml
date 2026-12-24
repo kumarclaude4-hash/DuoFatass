@@ -1,13 +1,9 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!--
-  Root is a FrameLayout so the floating call PiP can sit above the chat column, matching the
-  reference design where the video keeps playing in a small window while messages are read.
--->
 <FrameLayout xmlns:android="http://schemas.android.com/apk/res/android"
     xmlns:app="http://schemas.android.com/apk/res-auto"
     android:layout_width="match_parent"
     android:layout_height="match_parent"
-    android:background="@color/ds_background">
+    android:background="@color/ds_call_canvas">
 
 <LinearLayout
     android:id="@+id/chatColumn"
@@ -21,6 +17,7 @@
         android:layout_height="60dp"
         android:orientation="horizontal"
         android:gravity="center_vertical"
+        android:background="@color/ds_call_surface"
         android:paddingStart="4dp"
         android:paddingEnd="4dp">
 
@@ -31,6 +28,7 @@
             android:layout_height="48dp"
             android:padding="12dp"
             android:src="@drawable/ic_arrow_down"
+            android:background="?attr/selectableItemBackgroundBorderless"
             app:tint="#FFFFFF"
             android:clickable="true"
             android:focusable="true"
@@ -53,6 +51,7 @@
             android:layout_height="48dp"
             android:padding="12dp"
             android:src="@drawable/ic_close"
+            android:background="?attr/selectableItemBackgroundBorderless"
             app:tint="#FFFFFF"
             android:clickable="true"
             android:focusable="true"
@@ -67,6 +66,7 @@
         android:gravity="center_vertical"
         android:layout_marginStart="16dp"
         android:layout_marginEnd="16dp"
+        android:layout_marginTop="10dp"
         android:layout_marginBottom="8dp"
         android:padding="12dp"
         android:background="@drawable/bg_incall_notice">
@@ -75,7 +75,7 @@
             android:layout_width="18dp"
             android:layout_height="18dp"
             android:src="@drawable/ic_lock"
-            app:tint="#9A81FF"
+            app:tint="@color/ds_call_btn_tonal_bg"
             android:importantForAccessibility="no" />
 
         <TextView
@@ -83,52 +83,62 @@
             android:layout_height="wrap_content"
             android:layout_weight="1"
             android:layout_marginStart="8dp"
-            android:text="Messages won\'t be saved when the call ends."
-            android:textColor="#BBBBBB"
-            android:textSize="13sp" />
+            android:text="Messages are end-to-end encrypted and disappear when the call ends."
+            android:textColor="#CCFFFFFF"
+            android:textSize="12sp" />
     </LinearLayout>
 
-    <!-- ── Message list ── -->
-    <androidx.recyclerview.widget.RecyclerView
-        android:id="@+id/rvInCallMessages"
+    <!-- ── Message list + empty state ── -->
+    <FrameLayout
         android:layout_width="match_parent"
         android:layout_height="0dp"
-        android:layout_weight="1"
-        android:paddingTop="8dp"
-        android:paddingBottom="8dp"
-        android:clipToPadding="false"
-        android:overScrollMode="never"
-        android:scrollbars="none" />
+        android:layout_weight="1">
 
-    <!-- ── Footer note ── -->
-    <TextView
-        android:layout_width="match_parent"
-        android:layout_height="wrap_content"
-        android:text="Everyone in the call can see your messages"
-        android:textColor="@color/ds_text_caption"
-        android:textSize="12sp"
-        android:gravity="center"
-        android:paddingTop="4dp"
-        android:paddingBottom="4dp" />
+        <androidx.recyclerview.widget.RecyclerView
+            android:id="@+id/rvInCallMessages"
+            android:layout_width="match_parent"
+            android:layout_height="match_parent"
+            android:paddingTop="8dp"
+            android:paddingBottom="8dp"
+            android:clipToPadding="false"
+            android:overScrollMode="never"
+            android:scrollbars="none" />
+
+        <TextView
+            android:id="@+id/tvInCallEmpty"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_gravity="center"
+            android:gravity="center"
+            android:paddingStart="36dp"
+            android:paddingEnd="36dp"
+            android:text="No messages yet.
+Send a note during the call."
+            android:textColor="#77FFFFFF"
+            android:textSize="14sp"
+            android:lineSpacingMultiplier="1.3"
+            android:visibility="visible" />
+    </FrameLayout>
 
     <!-- ── Input row ── -->
     <LinearLayout
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
         android:orientation="horizontal"
-        android:gravity="center_vertical"
+        android:gravity="bottom"
+        android:background="@color/ds_call_surface"
         android:paddingStart="12dp"
         android:paddingEnd="12dp"
-        android:paddingTop="8dp"
-        android:paddingBottom="20dp">
+        android:paddingTop="10dp"
+        android:paddingBottom="18dp">
 
         <ImageView
             android:id="@+id/btnEmoji"
             android:layout_width="40dp"
-            android:layout_height="40dp"
+            android:layout_height="44dp"
             android:padding="8dp"
             android:src="@drawable/ic_emoji"
-            app:tint="@color/ds_text_tertiary"
+            app:tint="#9AA0A6"
             android:clickable="true"
             android:focusable="true"
             android:contentDescription="Emoji" />
@@ -136,30 +146,33 @@
         <EditText
             android:id="@+id/etInCallMessage"
             android:layout_width="0dp"
-            android:layout_height="48dp"
+            android:layout_height="wrap_content"
+            android:minHeight="44dp"
             android:layout_weight="1"
             android:layout_marginStart="4dp"
             android:layout_marginEnd="8dp"
             android:background="@drawable/bg_incall_input"
             android:paddingStart="16dp"
             android:paddingEnd="16dp"
-            android:hint="Type a message..."
-            android:textColorHint="@color/ds_text_tertiary"
+            android:paddingTop="10dp"
+            android:paddingBottom="10dp"
+            android:hint="Send a message"
+            android:textColorHint="#9AA0A6"
             android:textColor="#FFFFFF"
             android:textSize="14sp"
-            android:inputType="textCapSentences"
+            android:inputType="textCapSentences|textMultiLine"
             android:maxLines="3"
             android:imeOptions="actionSend"
             android:gravity="center_vertical" />
 
         <ImageView
             android:id="@+id/btnSendInCall"
-            android:layout_width="48dp"
-            android:layout_height="48dp"
-            android:padding="12dp"
+            android:layout_width="44dp"
+            android:layout_height="44dp"
+            android:padding="10dp"
             android:src="@drawable/ic_send"
-            android:background="@drawable/bg_fab"
-            app:tint="#FFFFFF"
+            android:background="@drawable/bg_call_btn_active_tonal"
+            app:tint="@color/ds_call_btn_tonal_fg"
             android:clickable="true"
             android:focusable="true"
             android:contentDescription="Send" />
@@ -167,14 +180,7 @@
 
 </LinearLayout>
 
-    <!--
-      ── Floating 1:1 call tile ──
-      Google Meet style: local and partner video remain visible as equal side-by-side panels
-      while messages are read. The complete tile can be dragged to uncover chat content.
-      Hidden for voice-only calls and until at least one renderable track exists — see
-      InCallChatActivity.initPip(). Both renderers are initialised and released in code, so
-      these views must never be reused across activity instances.
-    -->
+    <!-- ── Floating 1:1 call tile (tap to return to call, drag snaps to edge) ── -->
     <FrameLayout
         android:id="@+id/callPipContainer"
         android:layout_width="176dp"
@@ -186,7 +192,7 @@
         android:clipToOutline="true"
         android:elevation="8dp"
         android:visibility="gone"
-        android:contentDescription="Call video showing you and your partner side by side">
+        android:contentDescription="Call video showing you and your partner side by side. Tap to return to call.">
 
         <LinearLayout
             android:layout_width="match_parent"
@@ -206,6 +212,19 @@
                     android:id="@+id/pipVideoView"
                     android:layout_width="match_parent"
                     android:layout_height="match_parent" />
+
+                <TextView
+                    android:id="@+id/tvPipLocalInitial"
+                    android:layout_width="34dp"
+                    android:layout_height="34dp"
+                    android:layout_gravity="center"
+                    android:background="@drawable/bg_call_avatar"
+                    android:gravity="center"
+                    android:text="Y"
+                    android:textColor="#FFFFFF"
+                    android:textSize="14sp"
+                    android:textStyle="bold"
+                    android:visibility="gone" />
 
                 <TextView
                     android:id="@+id/tvPipLabel"
@@ -248,6 +267,19 @@
                     android:id="@+id/pipSelfVideoView"
                     android:layout_width="match_parent"
                     android:layout_height="match_parent" />
+
+                <TextView
+                    android:id="@+id/tvPipRemoteInitial"
+                    android:layout_width="34dp"
+                    android:layout_height="34dp"
+                    android:layout_gravity="center"
+                    android:background="@drawable/bg_call_avatar"
+                    android:gravity="center"
+                    android:text="?"
+                    android:textColor="#FFFFFF"
+                    android:textSize="14sp"
+                    android:textStyle="bold"
+                    android:visibility="gone" />
 
                 <TextView
                     android:id="@+id/tvPipPartnerLabel"
