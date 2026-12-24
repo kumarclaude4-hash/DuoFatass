@@ -159,8 +159,7 @@ integration provisioned them once this migration is deployed and verified).
 
 ### Rotation
 
-Rotating any secret here is an **operator** action — see
-`security-remediation/migration/MIGRATION_PLAN.md`. Rotate `ADMIN_TOKEN` on any
+Rotating any secret here is an **operator** action. Rotate `ADMIN_TOKEN` on any
 suspicion of exposure: it is a single static bearer token with no expiry, so the
 real security property is "whoever holds it". Check `adminAuditLog` in Firestore
 for `admin_login_succeeded` / `admin_login_failed` rows first — that collection

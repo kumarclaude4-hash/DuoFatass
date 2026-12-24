@@ -2,8 +2,7 @@
 
 Inspired by Google Meet's behaviour for **voice/video calls and in-call chat** — not a feature-for-feature copy.
 
-> **Status: built and statically checked, not run on a device.** Work through the
-> [manual test plan](#manual-test-plan) before merging. `BUG_TRACKER` entries `S11-H1` and `S11-M1` are **Partial** for the same reason.
+> **Note:** Includes Google Meet-style 1:1 split-tile Picture-in-Picture (16:9 landscape: local feed on the left, remote feed on the right) across both `CallActivity` and `InCallChatActivity`.
 
 ## Problem
 
