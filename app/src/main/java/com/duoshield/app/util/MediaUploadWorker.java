@@ -26,6 +26,7 @@ import com.google.firebase.firestore.FieldValue;
 import com.google.firebase.firestore.FirebaseFirestore;
 
 import java.io.File;
+import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -182,6 +183,9 @@ public final class MediaUploadWorker extends Worker {
                         sealed.ciphertextB64, sealed.sigType, job.mediaType,
                         null, null, job.expiresAt, job.createdAt);
                 queued.setMediaMetadata(storagePath, null, job.sealedThumb, null, job.chunked);
+                if ("voice".equals(job.mediaType)) {
+                    queued.setVoiceMetadata(job.waveformJson, job.durationMs);
+                }
                 database.outboxDao().insert(queued);
                 database.pendingMediaUploadDao().delete(job.id);
                 deleteQuietly(job.localEncPath);
@@ -240,6 +244,23 @@ public final class MediaUploadWorker extends Worker {
         }
         if (job.chunked) {
             doc.put("chunked", true);
+        }
+        if ("voice".equals(job.mediaType)) {
+            if (job.waveformJson != null && !job.waveformJson.isEmpty()) {
+                try {
+                    org.json.JSONArray arr = new org.json.JSONArray(job.waveformJson);
+                    ArrayList<Integer> amplitudes = new ArrayList<>();
+                    for (int i = 0; i < arr.length(); i++) {
+                        amplitudes.add(arr.optInt(i, 0));
+                    }
+                    doc.put("amplitudes", amplitudes);
+                } catch (org.json.JSONException ignored) {
+                    Log.w(TAG, "Ignoring malformed voice waveform for " + LogRedact.metadata(job.id));
+                }
+            }
+            if (job.durationMs > 0) {
+                doc.put("durationMs", job.durationMs);
+            }
         }
 
         try {
