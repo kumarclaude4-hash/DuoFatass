@@ -65,4 +65,35 @@ public final class SafetyNumberSendPolicy {
         }
         return BadgeState.NONE;
     }
+
+    /** Decision for non-interactive/background send paths (notification inline reply, forwards). */
+    public enum BackgroundSendDecision {
+        /** Safe to proceed — app unlocked and no unresolved safety-number warning. */
+        ALLOW,
+        /** App lock is active — block silent notification-shade reply until unlocked. */
+        BLOCK_APP_LOCKED,
+        /** Partner's Signal identity key changed — user must open chat and verify first. */
+        BLOCK_KEY_CHANGED,
+        /** Last manual QR verification explicitly failed — block silent background send. */
+        BLOCK_QR_MISMATCH
+    }
+
+    /**
+     * Evaluates whether a non-interactive background send (e.g. Android notification inline
+     * reply or cross-chat forward) may proceed without interactive confirmation.
+     */
+    public static BackgroundSendDecision evaluateBackgroundSend(boolean appLocked,
+                                                                boolean isMismatch,
+                                                                boolean isSafetyNumberChanged) {
+        if (isMismatch) {
+            return BackgroundSendDecision.BLOCK_QR_MISMATCH;
+        }
+        if (isSafetyNumberChanged) {
+            return BackgroundSendDecision.BLOCK_KEY_CHANGED;
+        }
+        if (appLocked) {
+            return BackgroundSendDecision.BLOCK_APP_LOCKED;
+        }
+        return BackgroundSendDecision.ALLOW;
+    }
 }

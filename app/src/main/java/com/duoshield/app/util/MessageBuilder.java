@@ -54,6 +54,14 @@ public class MessageBuilder {
             Log.w(TAG, "sendTextMessage: Signal keys not initialised — message NOT sent.");
             return;
         }
+        if (com.duoshield.app.security.SafetyNumberSendPolicy.evaluateBackgroundSend(
+                false,
+                VerificationStore.isMismatch(ctx, partnerUid),
+                VerificationStore.isSafetyNumberChanged(ctx, partnerUid))
+                != com.duoshield.app.security.SafetyNumberSendPolicy.BackgroundSendDecision.ALLOW) {
+            Log.w(TAG, "sendTextMessage: blocked by unresolved safety-number warning.");
+            return;
+        }
 
         SharedExecutors.executeSerial(ctx, () -> {
             try {
@@ -174,6 +182,14 @@ public class MessageBuilder {
         }
         if (!SignalKeyManager.isInitialized(ctx)) {
             Log.w(TAG, "sendMediaMessage: Signal keys not initialised — message NOT sent.");
+            return;
+        }
+        if (com.duoshield.app.security.SafetyNumberSendPolicy.evaluateBackgroundSend(
+                false,
+                VerificationStore.isMismatch(ctx, partnerUid),
+                VerificationStore.isSafetyNumberChanged(ctx, partnerUid))
+                != com.duoshield.app.security.SafetyNumberSendPolicy.BackgroundSendDecision.ALLOW) {
+            Log.w(TAG, "sendMediaMessage: blocked by unresolved safety-number warning.");
             return;
         }
 

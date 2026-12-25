@@ -74,4 +74,20 @@ public class SafetyNumberSendPolicyTest {
         assertFalse(VerificationStore.isAnySafetyNumberKey(""));
         assertFalse(VerificationStore.isAnySafetyNumberKey(null));
     }
+
+    @Test
+    public void evaluateBackgroundSendEnforcesTrustAndAppLockPrecedence() {
+        assertEquals(SafetyNumberSendPolicy.BackgroundSendDecision.ALLOW,
+                SafetyNumberSendPolicy.evaluateBackgroundSend(false, false, false));
+        assertEquals(SafetyNumberSendPolicy.BackgroundSendDecision.BLOCK_APP_LOCKED,
+                SafetyNumberSendPolicy.evaluateBackgroundSend(true, false, false));
+        assertEquals(SafetyNumberSendPolicy.BackgroundSendDecision.BLOCK_KEY_CHANGED,
+                SafetyNumberSendPolicy.evaluateBackgroundSend(false, false, true));
+        assertEquals(SafetyNumberSendPolicy.BackgroundSendDecision.BLOCK_KEY_CHANGED,
+                SafetyNumberSendPolicy.evaluateBackgroundSend(true, false, true));
+        assertEquals(SafetyNumberSendPolicy.BackgroundSendDecision.BLOCK_QR_MISMATCH,
+                SafetyNumberSendPolicy.evaluateBackgroundSend(true, true, true));
+        assertEquals(SafetyNumberSendPolicy.BackgroundSendDecision.BLOCK_QR_MISMATCH,
+                SafetyNumberSendPolicy.evaluateBackgroundSend(false, true, false));
+    }
 }
