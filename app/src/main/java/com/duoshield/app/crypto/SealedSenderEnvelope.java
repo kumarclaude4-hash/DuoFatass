@@ -28,8 +28,10 @@ public final class SealedSenderEnvelope {
     public static final String PREFIX = "__DS_SEALED_V1__:";
     public static final String SEALED_SENDER_SENTINEL = "sealed";
 
+    public static final int MAX_WIRE_LENGTH = 256 * 1024;
     private static final int IV_LEN_BYTES = 12;
     private static final int GCM_TAG_BITS = 128;
+    private static final int GCM_TAG_BYTES = GCM_TAG_BITS / 8;
     private static final byte[] HKDF_INFO =
             "DuoShield-SealedSender-v1".getBytes(StandardCharsets.UTF_8);
     private static final SecureRandom RNG = new SecureRandom();
@@ -101,26 +103,32 @@ public final class SealedSenderEnvelope {
             String senderUid,
             String innerCiphertextB64,
             int sigType) throws Exception {
+        if (envelopeKey == null || envelopeKey.length != 32) {
+            throw new IllegalArgumentException("Envelope key must be 32 bytes");
+        }
         JSONObject inner = new JSONObject();
         inner.put("s", senderUid);
         inner.put("c", innerCiphertextB64);
         inner.put("t", sigType);
         byte[] plainBytes = inner.toString().getBytes(StandardCharsets.UTF_8);
+        try {
+            byte[] iv = new byte[IV_LEN_BYTES];
+            RNG.nextBytes(iv);
 
-        byte[] iv = new byte[IV_LEN_BYTES];
-        RNG.nextBytes(iv);
+            Cipher cipher = Cipher.getInstance("AES/GCM/NoPadding");
+            cipher.init(Cipher.ENCRYPT_MODE,
+                    new SecretKeySpec(envelopeKey, "AES"),
+                    new GCMParameterSpec(GCM_TAG_BITS, iv));
+            cipher.updateAAD(buildAad(conversationId, msgId));
+            byte[] ct = cipher.doFinal(plainBytes);
 
-        Cipher cipher = Cipher.getInstance("AES/GCM/NoPadding");
-        cipher.init(Cipher.ENCRYPT_MODE,
-                new SecretKeySpec(envelopeKey, "AES"),
-                new GCMParameterSpec(GCM_TAG_BITS, iv));
-        cipher.updateAAD(buildAad(conversationId, msgId));
-        byte[] ct = cipher.doFinal(plainBytes);
-
-        byte[] combined = new byte[iv.length + ct.length];
-        System.arraycopy(iv, 0, combined, 0, iv.length);
-        System.arraycopy(ct, 0, combined, iv.length, ct.length);
-        return PREFIX + Base64.getEncoder().encodeToString(combined);
+            byte[] combined = new byte[iv.length + ct.length];
+            System.arraycopy(iv, 0, combined, 0, iv.length);
+            System.arraycopy(ct, 0, combined, iv.length, ct.length);
+            return PREFIX + Base64.getEncoder().encodeToString(combined);
+        } finally {
+            java.util.Arrays.fill(plainBytes, (byte) 0);
+        }
     }
 
     /**
@@ -132,11 +140,17 @@ public final class SealedSenderEnvelope {
             String conversationId,
             String msgId,
             String sealedText) throws Exception {
+        if (envelopeKey == null || envelopeKey.length != 32) {
+            throw new IllegalArgumentException("Envelope key must be 32 bytes");
+        }
         if (!isSealedEnvelope(sealedText)) {
             throw new IllegalArgumentException("Not a sealed sender envelope");
         }
+        if (sealedText.length() > MAX_WIRE_LENGTH) {
+            throw new IllegalArgumentException("Sealed sender envelope is too large");
+        }
         byte[] combined = Base64.getDecoder().decode(sealedText.substring(PREFIX.length()));
-        if (combined.length <= IV_LEN_BYTES) {
+        if (combined.length < IV_LEN_BYTES + GCM_TAG_BYTES) {
             throw new IllegalArgumentException("Truncated sealed sender envelope");
         }
         byte[] iv = new byte[IV_LEN_BYTES];
@@ -150,8 +164,12 @@ public final class SealedSenderEnvelope {
                 new GCMParameterSpec(GCM_TAG_BITS, iv));
         cipher.updateAAD(buildAad(conversationId, msgId));
         byte[] plainBytes = cipher.doFinal(ct);
-
-        JSONObject inner = new JSONObject(new String(plainBytes, StandardCharsets.UTF_8));
+        JSONObject inner;
+        try {
+            inner = new JSONObject(new String(plainBytes, StandardCharsets.UTF_8));
+        } finally {
+            java.util.Arrays.fill(plainBytes, (byte) 0);
+        }
         String senderUid = inner.getString("s");
         String innerCt = inner.getString("c");
         int sigType = inner.getInt("t");

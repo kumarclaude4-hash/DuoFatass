@@ -160,4 +160,21 @@ public class GroupCipherHelperAadTest {
         byte[] decoded = android.util.Base64.decode(keyB64, android.util.Base64.NO_WRAP);
         assertEquals("group key must be 32 bytes (AES-256)", 32, decoded.length);
     }
+
+    @Test
+    public void rejectsOversizedCiphertextAndNonAes256Keys() throws Exception {
+        String validKey = GroupCipherHelper.generateGroupKey();
+        char[] oversized = new char[GroupCipherHelper.MAX_WIRE_LENGTH + 1];
+        java.util.Arrays.fill(oversized, 'A');
+        try {
+            GroupCipherHelper.decrypt(new String(oversized), validKey, null);
+            fail("Expected oversized group ciphertext to be rejected");
+        } catch (IllegalArgumentException expected) {}
+
+        String shortKey = android.util.Base64.encodeToString(new byte[16], android.util.Base64.NO_WRAP);
+        try {
+            GroupCipherHelper.encrypt("hello", shortKey, null);
+            fail("Expected 16-byte group key to be rejected (AES-256 required)");
+        } catch (IllegalArgumentException expected) {}
+    }
 }
