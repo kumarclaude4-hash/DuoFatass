@@ -466,13 +466,14 @@ public class SecurityFindingWiringTest {
     @Test
     public void backgroundMediaUploadUsesCiphertextStagingRoomV31AndOutboxHandoff() throws IOException {
         String db = readProjectFile("app/src/main/java/com/duoshield/app/db/AppDatabase.java");
-        assertTrue("AppDatabase must register PendingMediaUpload at version 34 with MIGRATION_30_31..33_34",
+        assertTrue("AppDatabase must register PendingMediaUpload at version 35 with MIGRATION_30_31..34_35",
                 db.contains("PendingMediaUpload.class")
-                        && db.contains("version = 34")
+                        && db.contains("version = 35")
                         && db.contains("MIGRATION_30_31")
                         && db.contains("MIGRATION_31_32")
                         && db.contains("MIGRATION_32_33")
                         && db.contains("MIGRATION_33_34")
+                        && db.contains("MIGRATION_34_35")
                         && db.contains("index_pending_media_uploads_nextAttemptAt"));
 
         String worker = readProjectFile("app/src/main/java/com/duoshield/app/util/MediaUploadWorker.java");
