@@ -206,3 +206,37 @@ test("firestore.rules enforces schema bounds, membership on group keys, and appe
     );
   }
 });
+
+test("AndroidManifest and Android intent/FileProvider security invariants hold", () => {
+  const manifest = fs.readFileSync(
+    path.join(__dirname, "..", "..", "app", "src", "main", "AndroidManifest.xml"),
+    "utf8"
+  );
+  assert.ok(manifest.includes('android:allowBackup="false"'), "allowBackup must be false");
+  assert.ok(manifest.includes('android:usesCleartextTraffic="false"'), "usesCleartextTraffic must be false");
+
+  // Only SplashActivity (launcher) and AddContactActivity (duoshield://add deep link) may be exported.
+  const exportedMatches = [...manifest.matchAll(/android:name="([^"]+)"[^>]*android:exported="true"/g)]
+    .map((m) => m[1])
+    .sort();
+  assert.deepEqual(exportedMatches, [".SplashActivity", ".ui.AddContactActivity"]);
+
+  const shareHelper = fs.readFileSync(
+    path.join(__dirname, "..", "..", "app", "src", "main", "java", "com", "duoshield", "app", "util", "SecureShareHelper.java"),
+    "utf8"
+  );
+  assert.ok(shareHelper.includes("isBlockedDocument("), "SecureShareHelper must block dangerous documents");
+  assert.ok(
+    shareHelper.includes("application/vnd.android.package-archive"),
+    "SecureShareHelper must block APK package-archive MIME"
+  );
+
+  const messageAdapter = fs.readFileSync(
+    path.join(__dirname, "..", "..", "app", "src", "main", "java", "com", "duoshield", "app", "ui", "MessageAdapter.java"),
+    "utf8"
+  );
+  assert.ok(
+    messageAdapter.includes("Intent.CATEGORY_BROWSABLE"),
+    "MessageAdapter link preview launch must restrict to CATEGORY_BROWSABLE http(s) links"
+  );
+});

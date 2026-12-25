@@ -389,9 +389,11 @@ public final class ChatExportHelper {
             Intent intent = new Intent(Intent.ACTION_SEND);
             intent.setType("application/zip");
             intent.putExtra(Intent.EXTRA_STREAM, uri);
+            intent.setClipData(android.content.ClipData.newRawUri("Export Chat", uri));
             intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_ACTIVITY_NEW_TASK);
-            ctx.startActivity(Intent.createChooser(intent, "Export Chat")
-                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+            Intent chooser = Intent.createChooser(intent, "Export Chat");
+            chooser.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_ACTIVITY_NEW_TASK);
+            ctx.startActivity(chooser);
         } catch (Exception e) {
             Log.e(TAG, "Share intent failed for " + com.duoshield.app.util.LogRedact.metadata(zipFile.getAbsolutePath()) + " (" + com.duoshield.app.util.LogRedact.error(e) + ")");
             Toast.makeText(ctx, "Export saved but couldn't open the share sheet.", Toast.LENGTH_LONG).show();

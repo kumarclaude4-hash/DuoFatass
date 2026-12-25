@@ -66,4 +66,51 @@ public final class AccountIdValidator {
     public static Pattern pattern() {
         return ACCOUNT_ID_PATTERN;
     }
+
+    /**
+     * Strictly parses a deep-link Intent tuple {@code (action, scheme, host, path)} for
+     * {@code duoshield://add/<accountId>}.
+     *
+     * <p>Requires {@code android.intent.action.VIEW}, scheme {@code duoshield}, host
+     * {@code add}, and a single canonical path segment {@code /<accountId>} (rejecting
+     * extra path segments, query/traversal tricks, or non-VIEW explicit intents).
+     *
+     * @return the canonicalized Account ID, or {@code null} if invalid.
+     */
+    public static String parseDeepLinkAccountId(String action, String scheme, String host, String path) {
+        if (!"android.intent.action.VIEW".equals(action)) return null;
+        if (scheme == null || !"duoshield".equalsIgnoreCase(scheme.trim())) return null;
+        if (host == null || !"add".equalsIgnoreCase(host.trim())) return null;
+        if (path == null || path.isEmpty()) return null;
+        String segment = path.startsWith("/") ? path.substring(1) : path;
+        if (segment.endsWith("/")) segment = segment.substring(0, segment.length() - 1);
+        if (segment.isEmpty() || segment.indexOf('/') >= 0) return null;
+        return canonicalizeOrNull(segment);
+    }
+
+    /**
+     * Extracts a canonical Account ID from a scanned QR code payload, accepting either
+     * a bare Account ID ({@code K3MNP-Q8RXA-7BC}) or a {@code duoshield://add/<id>} URI.
+     *
+     * @return the canonicalized Account ID, or {@code null} if malformed.
+     */
+    public static String extractFromQrPayload(String raw) {
+        if (raw == null) return null;
+        String trimmed = raw.trim();
+        if (trimmed.isEmpty() || trimmed.length() > 128) return null;
+        String direct = canonicalizeOrNull(trimmed);
+        if (direct != null) return direct;
+        String lower = trimmed.toLowerCase(Locale.ROOT);
+        if (lower.startsWith("duoshield://add/")) {
+            String rest = trimmed.substring("duoshield://add/".length());
+            int q = rest.indexOf('?');
+            if (q >= 0) rest = rest.substring(0, q);
+            int f = rest.indexOf('#');
+            if (f >= 0) rest = rest.substring(0, f);
+            if (rest.endsWith("/")) rest = rest.substring(0, rest.length() - 1);
+            if (rest.indexOf('/') >= 0) return null;
+            return canonicalizeOrNull(rest);
+        }
+        return null;
+    }
 }
