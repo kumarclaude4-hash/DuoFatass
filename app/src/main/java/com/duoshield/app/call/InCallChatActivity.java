@@ -434,6 +434,10 @@ public class InCallChatActivity extends AppCompatActivity {
         rvMessages.setHasFixedSize(true);
         rvMessages.setItemViewCacheSize(tier.recyclerViewCacheSize());
         rvMessages.setAdapter(adapter);
+        if (rvMessages.getItemAnimator() instanceof androidx.recyclerview.widget.SimpleItemAnimator) {
+            ((androidx.recyclerview.widget.SimpleItemAnimator) rvMessages.getItemAnimator())
+                    .setSupportsChangeAnimations(false);
+        }
         if (rvMessages.getItemAnimator() != null) {
             rvMessages.getItemAnimator().setChangeDuration(0L);
         }
