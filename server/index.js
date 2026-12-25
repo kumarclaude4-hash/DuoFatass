@@ -22,7 +22,7 @@ const { createInviteRouteHandler } = require("./lib/inviteRoutes");
 const { consumeDuressLockNonceInTransaction, pruneOutstandingDuressNonces } = require("./lib/duressLock");
 const { claimIdentityInTransaction } = require("./lib/identityClaim");
 const { createMintTokenRouteHandler } = require("./lib/mintTokenRoute");
-const { validateSealedRelayBody, buildSealedMessageDoc } = require("./lib/sealedRelay");
+const { isMediaPathForConversation, validateSealedRelayBody, buildSealedMessageDoc } = require("./lib/sealedRelay");
 
 let serviceAccount;
 try {
@@ -2633,8 +2633,14 @@ const server = http.createServer((req, res) => {
           res.end("Too many requests from this IP — wait 15 min and retry");
           return;
         }
-        const { userId } = JSON.parse(body);
-        if (!userId || typeof userId !== "string" || userId.length > 128) {
+        const parsedBody = pure.parseJsonObject(body);
+        if (!parsedBody.ok) {
+          res.writeHead(400, { "Content-Type": "text/plain" });
+          res.end("Malformed JSON body");
+          return;
+        }
+        const { userId } = parsedBody.value;
+        if (!validAdminUid(userId)) {
           res.writeHead(400, { "Content-Type": "text/plain" });
           res.end("Missing or invalid userId");
           return;
@@ -2731,8 +2737,14 @@ const server = http.createServer((req, res) => {
           return;
         }
 
-        const { userId, oldUid } = JSON.parse(body);
-        if (!userId || !oldUid || typeof userId !== "string" || typeof oldUid !== "string") {
+        const parsedBody = pure.parseJsonObject(body);
+        if (!parsedBody.ok) {
+          res.writeHead(400, { "Content-Type": "text/plain" });
+          res.end("Malformed JSON body");
+          return;
+        }
+        const { userId, oldUid } = parsedBody.value;
+        if (!validAdminUid(userId) || !validAdminUid(oldUid)) {
           res.writeHead(400, { "Content-Type": "text/plain" });
           res.end("Missing or invalid userId / oldUid");
           return;
@@ -2964,8 +2976,14 @@ const server = http.createServer((req, res) => {
           return;
         }
 
-        const { userId } = JSON.parse(body);
-        if (!userId || typeof userId !== "string") {
+        const parsedBody = pure.parseJsonObject(body);
+        if (!parsedBody.ok) {
+          res.writeHead(400, { "Content-Type": "text/plain" });
+          res.end("Malformed JSON body");
+          return;
+        }
+        const { userId } = parsedBody.value;
+        if (!validAdminUid(userId)) {
           res.writeHead(400, { "Content-Type": "text/plain" });
           res.end("Missing or invalid userId");
           return;
@@ -3072,8 +3090,14 @@ const server = http.createServer((req, res) => {
           return;
         }
 
-        const { myUid, partnerUid, myDisplayName, partnerDisplayName } = JSON.parse(body);
-        if (!myUid || !partnerUid || typeof myUid !== "string" || typeof partnerUid !== "string") {
+        const parsedBody = pure.parseJsonObject(body);
+        if (!parsedBody.ok) {
+          res.writeHead(400, { "Content-Type": "text/plain" });
+          res.end("Malformed JSON body");
+          return;
+        }
+        const { myUid, partnerUid, myDisplayName, partnerDisplayName } = parsedBody.value;
+        if (!validAdminUid(myUid) || !validAdminUid(partnerUid)) {
           res.writeHead(400, { "Content-Type": "text/plain" });
           res.end("Missing or invalid myUid / partnerUid");
           return;
@@ -3226,13 +3250,13 @@ const server = http.createServer((req, res) => {
           return;
         }
 
-        let parsed;
-        try { parsed = JSON.parse(body || "{}"); }
-        catch {
+        const parsedBody = pure.parseJsonObject(body || "{}");
+        if (!parsedBody.ok) {
           res.writeHead(400, { "Content-Type": "text/plain" });
           res.end("Malformed JSON body");
           return;
         }
+        const parsed = parsedBody.value;
 
         const key = typeof parsed.key === "string" ? parsed.key : "";
         const op  = typeof parsed.op  === "string" ? parsed.op  : "";
@@ -3327,13 +3351,13 @@ const server = http.createServer((req, res) => {
           res.end("Access request not approved");
           return;
         }
-        let parsed;
-        try { parsed = JSON.parse(body || "{}"); }
-        catch {
+        const parsedBody = pure.parseJsonObject(body || "{}");
+        if (!parsedBody.ok) {
           res.writeHead(400, { "Content-Type": "text/plain" });
           res.end("Malformed JSON body");
           return;
         }
+        const parsed = parsedBody.value;
         const bundle = parsed.bundle;
         if (!signalPrekeys.validInitialBundle(bundle)) {
           res.writeHead(400, { "Content-Type": "text/plain" });
@@ -3385,13 +3409,13 @@ const server = http.createServer((req, res) => {
           res.end("Access request not approved");
           return;
         }
-        let parsed;
-        try { parsed = JSON.parse(body || "{}"); }
-        catch {
+        const parsedBody = pure.parseJsonObject(body || "{}");
+        if (!parsedBody.ok) {
           res.writeHead(400, { "Content-Type": "text/plain" });
           res.end("Malformed JSON body");
           return;
         }
+        const parsed = parsedBody.value;
         const additions = parsed.oneTimePreKeys;
         const firstPreKeyId = parsed.firstPreKeyId;
         if (!signalPrekeys.validPreKeyList(additions, 25)
@@ -3467,13 +3491,13 @@ const server = http.createServer((req, res) => {
           res.end("Access request not approved");
           return;
         }
-        let parsed;
-        try { parsed = JSON.parse(body || "{}"); }
-        catch {
+        const parsedBody = pure.parseJsonObject(body || "{}");
+        if (!parsedBody.ok) {
           res.writeHead(400, { "Content-Type": "text/plain" });
           res.end("Malformed JSON body");
           return;
         }
+        const parsed = parsedBody.value;
         const field = parsed.field;
         const value = parsed.value;
         if (!["signedPreKey", "kyberPreKey"].includes(field)
@@ -3536,15 +3560,15 @@ const server = http.createServer((req, res) => {
           res.end("Access request not approved");
           return;
         }
-        let parsed;
-        try { parsed = JSON.parse(body || "{}"); }
-        catch {
+        const parsedBody = pure.parseJsonObject(body || "{}");
+        if (!parsedBody.ok) {
           res.writeHead(400, { "Content-Type": "text/plain" });
           res.end("Malformed JSON body");
           return;
         }
+        const parsed = parsedBody.value;
         const recipientUid = typeof parsed.recipientUid === "string" ? parsed.recipientUid : "";
-        if (!recipientUid || recipientUid === callerUid || recipientUid.length > 128) {
+        if (!validAdminUid(recipientUid) || recipientUid === callerUid) {
           res.writeHead(400, { "Content-Type": "text/plain" });
           res.end("Invalid recipient UID");
           return;
@@ -3673,7 +3697,11 @@ const server = http.createServer((req, res) => {
           return;
         }
 
-        if (validated.value.path && !isAllowedMediaKey(validated.value.path)) {
+        if (
+          validated.value.path &&
+          (!isAllowedMediaKey(validated.value.path) ||
+            !isMediaPathForConversation(validated.value.path, validated.value.conversationId))
+        ) {
           res.writeHead(400, { "Content-Type": "text/plain" });
           res.end("Invalid media path");
           return;
@@ -3698,7 +3726,7 @@ const server = http.createServer((req, res) => {
           throw createErr;
         }
 
-        res.writeHead(200, { "Content-Type": "application/json" });
+        res.writeHead(200, { "Content-Type": "application/json", "Cache-Control": "no-store" });
         res.end(JSON.stringify({ ok: true, id: validated.value.msgId }));
       } catch (err) {
         console.error("[sealed-relay] error:", err && err.code ? err.code : "internal");
@@ -4007,9 +4035,9 @@ const server = http.createServer((req, res) => {
           return;
         }
 
-        let targetUrl;
-        try { targetUrl = JSON.parse(body).url; }
-        catch { res.writeHead(400); res.end("Bad JSON"); return; }
+        const parsedBody = pure.parseJsonObject(body);
+        if (!parsedBody.ok) { res.writeHead(400); res.end("Bad JSON"); return; }
+        const targetUrl = parsedBody.value.url;
         if (!targetUrl || typeof targetUrl !== "string") {
           res.writeHead(400); res.end("Missing url"); return;
         }
@@ -4202,9 +4230,9 @@ const server = http.createServer((req, res) => {
           res.end("Access request not approved");
           return;
         }
-        let groupId, memberUid;
-        try { ({ groupId, memberUid } = JSON.parse(body)); }
-        catch { res.writeHead(400); res.end("Bad JSON"); return; }
+        const parsedBody = pure.parseJsonObject(body);
+        if (!parsedBody.ok) { res.writeHead(400); res.end("Bad JSON"); return; }
+        const { groupId, memberUid } = parsedBody.value;
         if (!validAdminUid(groupId) || !validAdminUid(memberUid)) {
           res.writeHead(400); res.end("Invalid groupId or memberUid"); return;
         }
@@ -4380,12 +4408,13 @@ const server = http.createServer((req, res) => {
           return;
         }
 
-        let parsed;
-        try { parsed = JSON.parse(body); } catch (_) {
+        const parsedBody = pure.parseJsonObject(body);
+        if (!parsedBody.ok) {
           res.writeHead(400, { "Content-Type": "text/plain" });
           res.end("Invalid JSON");
           return;
         }
+        const parsed = parsedBody.value;
 
         const { nonce } = parsed;
         // S06-L1: validate shape strictly — hex only, not just length. A
@@ -4739,12 +4768,13 @@ const server = http.createServer((req, res) => {
   if (req.method === "POST" && req.url === "/admin/api/locked/unfreeze") {
     requireAdminAuthThenBody(req, res, async (body) => {
       try {
-        let parsed;
-        try { parsed = JSON.parse(body); } catch (_) {
+        const parsedBody = pure.parseJsonObject(body);
+        if (!parsedBody.ok) {
           res.writeHead(400, { "Content-Type": "text/plain" });
           res.end("Invalid JSON");
           return;
         }
+        const parsed = parsedBody.value;
         const { uid } = parsed;
         if (!validAdminUid(uid)) {
           res.writeHead(400, { "Content-Type": "text/plain" });
@@ -4941,12 +4971,13 @@ const server = http.createServer((req, res) => {
   if (req.method === "POST" && req.url === "/admin/api/duress/enroll") {
     requireAdminAuthThenBody(req, res, async (body) => {
       try {
-        let parsed;
-        try { parsed = JSON.parse(body); } catch (_) {
+        const parsedBody = pure.parseJsonObject(body);
+        if (!parsedBody.ok) {
           res.writeHead(400, { "Content-Type": "text/plain" });
           res.end("Invalid JSON");
           return;
         }
+        const parsed = parsedBody.value;
         const { uid } = parsed;
         if (!validAdminUid(uid)) {
           res.writeHead(400, { "Content-Type": "text/plain" });
@@ -4998,12 +5029,13 @@ const server = http.createServer((req, res) => {
   if (req.method === "POST" && req.url === "/admin/api/duress/revoke") {
     requireAdminAuthThenBody(req, res, async (body) => {
       try {
-        let parsed;
-        try { parsed = JSON.parse(body); } catch (_) {
+        const parsedBody = pure.parseJsonObject(body);
+        if (!parsedBody.ok) {
           res.writeHead(400, { "Content-Type": "text/plain" });
           res.end("Invalid JSON");
           return;
         }
+        const parsed = parsedBody.value;
         const { uid } = parsed;
         if (!validAdminUid(uid)) {
           res.writeHead(400, { "Content-Type": "text/plain" });

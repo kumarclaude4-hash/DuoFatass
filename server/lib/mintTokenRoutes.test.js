@@ -250,3 +250,23 @@ test("mintToken HTTP returns internal errors generically and releases cooldown",
   assert.equal(f.calls.customToken.length, 0);
   assert.equal(f.mintCooldown.has(USER_ID), false);
 });
+
+test("mintToken HTTP rejects malformed/non-object JSON and Firestore-reserved userIds with 400", async (t) => {
+  const f = await fixture(t);
+  for (const badBody of ["{not-json", "null", "[]", '"string"']) {
+    const res = await f.request(badBody);
+    assert.equal(res.status, 400, `expected 400 for body ${badBody}`);
+  }
+  for (const badUid of ["a/b/c", "..", ".", "__reserved__", "bad\\uid"]) {
+    const res = await f.request({
+      userId: badUid,
+      identityPubKeyHex: "05" + "11".repeat(32),
+      nonce: "a".repeat(64),
+      signatureHex: "b".repeat(128),
+    });
+    assert.equal(res.status, 400, `expected 400 for userId ${badUid}`);
+  }
+  assert.equal(f.calls.claim.length, 0);
+  assert.equal(f.calls.customToken.length, 0);
+  assert.equal(f.mintCooldown.size, 0);
+});

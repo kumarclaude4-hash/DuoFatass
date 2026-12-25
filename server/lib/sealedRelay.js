@@ -13,7 +13,27 @@ const SEALED_PREFIX = "__DS_SEALED_V1__:";
 const SEALED_SENDER_SENTINEL = "sealed";
 const MAX_ENVELOPE_CHARS = 100_000;
 const ALLOWED_TYPES = new Set(["text", "image", "video", "voice", "file", "album", "contact_card"]);
+const MEDIA_PATH_PREFIXES = new Set(["media", "voice"]);
 const ID_RE = /^[A-Za-z0-9_-]{1,128}$/;
+
+/**
+ * Ensures an optional sealed-relay media path belongs strictly to the target
+ * conversation (`<media|voice>/<conversationId>/<file>`). Prevents a
+ * participant in one chat from injecting another conversation's media key or
+ * a profile avatar key into a sealed message document.
+ */
+function isMediaPathForConversation(mediaPath, conversationId) {
+  if (typeof mediaPath !== "string" || typeof conversationId !== "string" || !ID_RE.test(conversationId)) {
+    return false;
+  }
+  const parts = mediaPath.split("/");
+  if (parts.length !== 3) return false;
+  const [prefix, scopeId, filename] = parts;
+  if (!MEDIA_PATH_PREFIXES.has(prefix)) return false;
+  if (scopeId !== conversationId) return false;
+  if (!filename || filename === "." || filename === "..") return false;
+  return true;
+}
 
 function validateSealedRelayBody(body) {
   if (!body || typeof body !== "object" || Array.isArray(body)) {
@@ -97,6 +117,7 @@ module.exports = {
   SEALED_PREFIX,
   SEALED_SENDER_SENTINEL,
   MAX_ENVELOPE_CHARS,
+  isMediaPathForConversation,
   validateSealedRelayBody,
   buildSealedMessageDoc,
 };

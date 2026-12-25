@@ -6,6 +6,7 @@ const {
   SEALED_PREFIX,
   SEALED_SENDER_SENTINEL,
   MAX_ENVELOPE_CHARS,
+  isMediaPathForConversation,
   validateSealedRelayBody,
   buildSealedMessageDoc,
 } = require("./sealedRelay");
@@ -76,4 +77,20 @@ test("rejects invalid conversationId, msgId, expiresAt, or type", () => {
     }).ok,
     false
   );
+});
+
+test("isMediaPathForConversation binds media/voice paths strictly to the target conversation", () => {
+  assert.equal(isMediaPathForConversation("media/chat_abc123/file-1.enc", "chat_abc123"), true);
+  assert.equal(isMediaPathForConversation("voice/chat_abc123/note-9.enc", "chat_abc123"), true);
+
+  // Cross-conversation injection must be rejected
+  assert.equal(isMediaPathForConversation("media/chat_other/file-1.enc", "chat_abc123"), false);
+  assert.equal(isMediaPathForConversation("voice/chat_other/note-9.enc", "chat_abc123"), false);
+
+  // Profile avatars and malformed/traversal paths must be rejected
+  assert.equal(isMediaPathForConversation("avatars/user123456_1700000000000.jpg", "chat_abc123"), false);
+  assert.equal(isMediaPathForConversation("media/chat_abc123/..", "chat_abc123"), false);
+  assert.equal(isMediaPathForConversation("media/chat_abc123/sub/file.enc", "chat_abc123"), false);
+  assert.equal(isMediaPathForConversation("", "chat_abc123"), false);
+  assert.equal(isMediaPathForConversation("media/../file.enc", ".."), false);
 });
