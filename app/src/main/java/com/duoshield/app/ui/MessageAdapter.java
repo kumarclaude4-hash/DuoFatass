@@ -1209,10 +1209,24 @@ public class MessageAdapter extends RecyclerView.Adapter<RecyclerView.ViewHolder
                 h.linkPreviewImage.setVisibility(View.GONE);
             }
 
-            // Tap to open in browser
+            // Tap to open in browser (strict http/https + BROWSABLE only; never launch
+            // file://, content://, intent://, or custom-scheme URIs from chat previews).
             h.linkPreviewCard.setOnClickListener(v -> {
-                Intent i = new Intent(Intent.ACTION_VIEW, Uri.parse(preview.url));
-                ctx.startActivity(i);
+                if (preview.url == null) return;
+                Uri uri = Uri.parse(preview.url.trim());
+                String scheme = uri.getScheme();
+                String host = uri.getHost();
+                if (scheme == null || host == null || host.isEmpty()
+                        || (!"https".equalsIgnoreCase(scheme) && !"http".equalsIgnoreCase(scheme))) {
+                    return;
+                }
+                Intent i = new Intent(Intent.ACTION_VIEW, uri);
+                i.addCategory(Intent.CATEGORY_BROWSABLE);
+                try {
+                    ctx.startActivity(i);
+                } catch (android.content.ActivityNotFoundException ignored) {
+                    // No browser installed to handle link preview.
+                }
             });
         });
     }

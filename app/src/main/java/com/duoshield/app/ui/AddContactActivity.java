@@ -105,6 +105,17 @@ public class AddContactActivity extends BaseActivity {
         SharedPreferences prefs = getSharedPreferences("duoshield_prefs", MODE_PRIVATE);
         myUserId = prefs.getString("my_user_id", null);
 
+        // Exported deep-link activity guard: if launched externally before sign-in/onboarding,
+        // route through SplashActivity instead of exposing AddContactActivity unauthenticated.
+        if (com.google.firebase.auth.FirebaseAuth.getInstance().getCurrentUser() == null
+                && (myUserId == null || myUserId.isEmpty())) {
+            Intent splash = new Intent(this, com.duoshield.app.SplashActivity.class);
+            splash.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TASK);
+            startActivity(splash);
+            finish();
+            return;
+        }
+
         android.widget.TextView tvMyCode = findViewById(R.id.tvMyCode);
         if (tvMyCode != null) {
             tvMyCode.setText(myUserId != null ? myUserId : "—");
@@ -157,24 +168,27 @@ public class AddContactActivity extends BaseActivity {
 
     // ── Deep link ─────────────────────────────────────────────────────────────
 
+    @Override
+    protected void onNewIntent(Intent intent) {
+        super.onNewIntent(intent);
+        setIntent(intent);
+        handleDeepLink(intent);
+    }
+
     private void handleDeepLink(Intent intent) {
         if (intent == null) return;
         Uri data = intent.getData();
         if (data == null) return;
-        // scheme: duoshield, host: add, path: /<userId>
-        String path = data.getPath();
-        if (path == null || path.isEmpty()) return;
-        String rawUserId = path.startsWith("/") ? path.substring(1) : path;
-        // S08-L1: the deep link is attacker-controlled input — any app or web page can
-        // fire an ACTION_VIEW intent at duoshield://add/<anything>. Require it to match
-        // the same canonical Account ID shape the clipboard auto-paste path already
-        // enforces, instead of trusting the raw path unconditionally (the previous
-        // fail-open behavior).
+        // S08-L1 + Leap #23: deep links are attacker-controlled input from exported
+        // ACTION_VIEW intents. Require exact action/scheme/host/single-segment path
+        // plus canonical Account ID validation.
+        String rawUserId = AccountIdValidator.parseDeepLinkAccountId(
+                intent.getAction(), data.getScheme(), data.getHost(), data.getPath());
         String userId = AccountIdValidator.canonicalizeOrNull(rawUserId);
         if (userId != null && etPartnerUserId != null) {
             etPartnerUserId.setText(userId);
             Toast.makeText(this, "Account ID loaded from link", Toast.LENGTH_SHORT).show();
-        } else if (!rawUserId.isEmpty()) {
+        } else if (Intent.ACTION_VIEW.equals(intent.getAction())) {
             Toast.makeText(this, "That link doesn't contain a valid Account ID.", Toast.LENGTH_SHORT).show();
         }
     }
@@ -310,13 +324,18 @@ public class AddContactActivity extends BaseActivity {
 
     private void onScanResult(ScanIntentResult result) {
         if (result == null || result.getContents() == null) return;
-        String scanned = result.getContents().trim();
-        if (etPartnerUserId != null) etPartnerUserId.setText(scanned);
+        String canonical = AccountIdValidator.extractFromQrPayload(result.getContents());
+        if (canonical == null) {
+            Toast.makeText(this, "QR code doesn't contain a valid DuoShield Account ID.",
+                    Toast.LENGTH_SHORT).show();
+            return;
+        }
+        if (etPartnerUserId != null) etPartnerUserId.setText(canonical);
         TabLayout tabLayout = findViewById(R.id.tabLayout);
         if (tabLayout != null && tabLayout.getTabAt(0) != null) {
             tabLayout.selectTab(tabLayout.getTabAt(0));
         }
-        startAddContact(scanned);
+        startAddContact(canonical);
     }
 
     // ── Gallery QR scan ───────────────────────────────────────────────────────
@@ -347,12 +366,18 @@ public class AddContactActivity extends BaseActivity {
                                 Toast.LENGTH_SHORT).show();
                         return;
                     }
-                    if (etPartnerUserId != null) etPartnerUserId.setText(decoded);
+                    String canonical = AccountIdValidator.extractFromQrPayload(decoded);
+                    if (canonical == null) {
+                        Toast.makeText(this, "QR code doesn't contain a valid DuoShield Account ID.",
+                                Toast.LENGTH_SHORT).show();
+                        return;
+                    }
+                    if (etPartnerUserId != null) etPartnerUserId.setText(canonical);
                     TabLayout tabLayout = findViewById(R.id.tabLayout);
                     if (tabLayout != null && tabLayout.getTabAt(0) != null) {
                         tabLayout.selectTab(tabLayout.getTabAt(0));
                     }
-                    startAddContact(decoded.trim());
+                    startAddContact(canonical);
                 });
             } catch (Exception e) {
                 runOnUiThread(() -> {

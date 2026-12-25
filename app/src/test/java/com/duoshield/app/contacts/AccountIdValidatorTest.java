@@ -84,4 +84,40 @@ public class AccountIdValidatorTest {
         for (int i = 0; i < 500; i++) sb.append('A');
         assertNull(AccountIdValidator.canonicalizeOrNull(sb.toString()));
     }
+
+    // ── Strict deep-link & QR payload parsing (Leap #23) ─────────────────────
+
+    @Test
+    public void parseDeepLinkAcceptsExactActionSchemeHostAndSingleSegment() {
+        assertEquals(VALID, AccountIdValidator.parseDeepLinkAccountId(
+                "android.intent.action.VIEW", "duoshield", "add", "/" + VALID));
+        assertEquals(VALID, AccountIdValidator.parseDeepLinkAccountId(
+                "android.intent.action.VIEW", "DUOSHIELD", "ADD", "/" + VALID.toLowerCase() + "/"));
+    }
+
+    @Test
+    public void parseDeepLinkRejectsWrongActionSchemeHostOrExtraSegments() {
+        assertNull(AccountIdValidator.parseDeepLinkAccountId(
+                "android.intent.action.MAIN", "duoshield", "add", "/" + VALID));
+        assertNull(AccountIdValidator.parseDeepLinkAccountId(
+                null, "duoshield", "add", "/" + VALID));
+        assertNull(AccountIdValidator.parseDeepLinkAccountId(
+                "android.intent.action.VIEW", "https", "add", "/" + VALID));
+        assertNull(AccountIdValidator.parseDeepLinkAccountId(
+                "android.intent.action.VIEW", "duoshield", "evil", "/" + VALID));
+        assertNull(AccountIdValidator.parseDeepLinkAccountId(
+                "android.intent.action.VIEW", "duoshield", "add", "/" + VALID + "/extra"));
+        assertNull(AccountIdValidator.parseDeepLinkAccountId(
+                "android.intent.action.VIEW", "duoshield", "add", "/../" + VALID));
+    }
+
+    @Test
+    public void extractFromQrPayloadAcceptsBareIdAndDeepLinkOnly() {
+        assertEquals(VALID, AccountIdValidator.extractFromQrPayload(VALID));
+        assertEquals(VALID, AccountIdValidator.extractFromQrPayload("duoshield://add/" + VALID));
+        assertEquals(VALID, AccountIdValidator.extractFromQrPayload("DUOSHIELD://ADD/" + VALID.toLowerCase() + "?src=qr"));
+        assertNull(AccountIdValidator.extractFromQrPayload("https://evil.example/" + VALID));
+        assertNull(AccountIdValidator.extractFromQrPayload("duoshield://add/" + VALID + "/nested"));
+        assertNull(AccountIdValidator.extractFromQrPayload("not-a-valid-qr"));
+    }
 }

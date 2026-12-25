@@ -1,11 +1,17 @@
 package com.duoshield.app.util;
 
+import android.content.ClipData;
 import android.content.Context;
 import android.content.Intent;
 import android.net.Uri;
 import androidx.core.content.FileProvider;
 import java.io.File;
 import java.io.FileOutputStream;
+import java.util.Arrays;
+import java.util.Collections;
+import java.util.HashSet;
+import java.util.Locale;
+import java.util.Set;
 
 /**
  * Shares decrypted media bytes with other apps via {@code ACTION_SEND}.
@@ -21,6 +27,41 @@ import java.io.FileOutputStream;
  * {@link TempFileCleaner} (BUG-SD02 fix also included in Wave-1).
  */
 public class SecureShareHelper {
+
+    /**
+     * Extensions that must never be launched via {@code ACTION_VIEW} from chat documents.
+     * DuoShield holds {@code REQUEST_INSTALL_PACKAGES} exclusively for the SHA-256 +
+     * signing-certificate-verified {@link AppUpdateHelper} pipeline; allowing arbitrary
+     * chat documents to invoke package installers or executable/active-content viewers
+     * would bypass update verification.
+     */
+    private static final Set<String> BLOCKED_EXTENSIONS = Collections.unmodifiableSet(
+            new HashSet<>(Arrays.asList(
+                    "apk", "apks", "xapk", "apkm", "aab", "apex",
+                    "dex", "jar", "so", "sh", "bash", "bat", "cmd",
+                    "exe", "msi", "dll", "scr", "com", "vbs", "js", "mjs",
+                    "html", "htm", "xhtml", "mhtml", "svg"
+            )));
+
+    private static final Set<String> BLOCKED_MIME_TYPES = Collections.unmodifiableSet(
+            new HashSet<>(Arrays.asList(
+                    "application/vnd.android.package-archive",
+                    "application/x-authorware-bin",
+                    "application/java-archive",
+                    "application/x-dex",
+                    "application/x-executable",
+                    "application/x-sharedlib",
+                    "application/x-sh",
+                    "application/x-shellscript",
+                    "application/x-msdownload",
+                    "application/x-msdos-program",
+                    "application/x-dosexec",
+                    "application/javascript",
+                    "text/javascript",
+                    "text/html",
+                    "application/xhtml+xml",
+                    "image/svg+xml"
+            )));
 
     public static void shareImage(Context ctx, byte[] decryptedBytes) {
         final Context appCtx = ctx.getApplicationContext();
@@ -42,10 +83,13 @@ public class SecureShareHelper {
                 Intent intent = new Intent(Intent.ACTION_SEND);
                 intent.setType("image/jpeg");
                 intent.putExtra(Intent.EXTRA_STREAM, uri);
+                intent.setClipData(ClipData.newRawUri("Share Image", uri));
                 intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION
                     | Intent.FLAG_ACTIVITY_NEW_TASK);
-                appCtx.startActivity(Intent.createChooser(intent, "Share Image")
-                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+                Intent chooser = Intent.createChooser(intent, "Share Image");
+                chooser.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION
+                    | Intent.FLAG_ACTIVITY_NEW_TASK);
+                appCtx.startActivity(chooser);
             } catch (Exception e) {
                 android.util.Log.e("SecureShareHelper", "Failed to launch share chooser (" + com.duoshield.app.util.LogRedact.error(e) + ")");
             }
@@ -85,10 +129,13 @@ public class SecureShareHelper {
                 Intent intent = new Intent(Intent.ACTION_SEND);
                 intent.setType("video/mp4");
                 intent.putExtra(Intent.EXTRA_STREAM, uri);
+                intent.setClipData(ClipData.newRawUri("Share Video", uri));
                 intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION
                     | Intent.FLAG_ACTIVITY_NEW_TASK);
-                appCtx.startActivity(Intent.createChooser(intent, "Share Video")
-                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+                Intent chooser = Intent.createChooser(intent, "Share Video");
+                chooser.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION
+                    | Intent.FLAG_ACTIVITY_NEW_TASK);
+                appCtx.startActivity(chooser);
             } catch (Exception e) {
                 android.util.Log.e("SecureShareHelper", "Failed to launch video share chooser (" + com.duoshield.app.util.LogRedact.error(e) + ")");
             }
@@ -105,6 +152,13 @@ public class SecureShareHelper {
                                     Runnable onDone) {
         final Context appCtx = ctx.getApplicationContext();
         final String safeName = sanitizeDocumentName(displayName);
+        if (isBlockedDocument(safeName, mimeType)) {
+            if (onDone != null) onDone.run();
+            android.widget.Toast.makeText(appCtx,
+                    "Opening executable or installer files is blocked for your safety.",
+                    android.widget.Toast.LENGTH_LONG).show();
+            return;
+        }
         final File out = new File(SharedCacheDir.media(appCtx),
                 "doc_" + System.currentTimeMillis() + "_" + safeName);
 
@@ -114,9 +168,17 @@ public class SecureShareHelper {
                     public void onReady(File ready) {
                         if (onDone != null) onDone.run();
                         try {
+                            String resolvedMime = resolveDocumentMime(safeName, mimeType);
+                            if (isBlockedDocument(safeName, resolvedMime)) {
+                                // Defense in depth: scrub temp file and refuse launch.
+                                try { ready.delete(); } catch (Exception ignored) {}
+                                android.widget.Toast.makeText(appCtx,
+                                        "Opening executable or installer files is blocked for your safety.",
+                                        android.widget.Toast.LENGTH_LONG).show();
+                                return;
+                            }
                             Uri uri = FileProvider.getUriForFile(appCtx,
                                     appCtx.getPackageName() + ".provider", ready);
-                            String resolvedMime = resolveDocumentMime(safeName, mimeType);
                             Intent view = new Intent(Intent.ACTION_VIEW);
                             view.setDataAndType(uri, resolvedMime);
                             view.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION
@@ -127,10 +189,13 @@ public class SecureShareHelper {
                                 Intent share = new Intent(Intent.ACTION_SEND);
                                 share.setType(resolvedMime);
                                 share.putExtra(Intent.EXTRA_STREAM, uri);
+                                share.setClipData(ClipData.newRawUri(safeName, uri));
                                 share.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION
                                         | Intent.FLAG_ACTIVITY_NEW_TASK);
-                                appCtx.startActivity(Intent.createChooser(share, "Open or share document")
-                                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+                                Intent chooser = Intent.createChooser(share, "Open or share document");
+                                chooser.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION
+                                        | Intent.FLAG_ACTIVITY_NEW_TASK);
+                                appCtx.startActivity(chooser);
                             }
                         } catch (Exception e) {
                             android.util.Log.e("SecureShareHelper",
@@ -151,20 +216,55 @@ public class SecureShareHelper {
                 });
     }
 
-    private static String sanitizeDocumentName(String raw) {
+    /**
+     * Returns {@code true} if the document filename or declared MIME type represents
+     * an Android package installer, executable, script, or active web content that
+     * must never be launched via {@code ACTION_VIEW}. Pure JVM helper for unit tests.
+     */
+    static boolean isBlockedDocument(String fileName, String declaredMime) {
+        if (declaredMime != null) {
+            String normMime = normalizeMimeType(declaredMime);
+            if (BLOCKED_MIME_TYPES.contains(normMime)) {
+                return true;
+            }
+        }
+        if (fileName != null) {
+            String trimmed = fileName.trim();
+            int dot = trimmed.lastIndexOf('.');
+            if (dot >= 0 && dot < trimmed.length() - 1) {
+                String ext = trimmed.substring(dot + 1).toLowerCase(Locale.US);
+                if (BLOCKED_EXTENSIONS.contains(ext)) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
+    static String normalizeMimeType(String rawMime) {
+        if (rawMime == null) return "";
+        int semi = rawMime.indexOf(';');
+        String base = (semi >= 0) ? rawMime.substring(0, semi) : rawMime;
+        return base.trim().toLowerCase(Locale.US);
+    }
+
+    static String sanitizeDocumentName(String raw) {
         if (raw == null || raw.trim().isEmpty()) return "document.bin";
         String clean = raw.trim().replaceAll("[^a-zA-Z0-9._-]", "_");
-        while (clean.startsWith(".")) clean = clean.substring(1);
+        while (clean.contains("..")) clean = clean.replace("..", "_");
+        clean = clean.replaceAll("_+", "_");
+        while (clean.startsWith(".") || clean.startsWith("_")) clean = clean.substring(1);
         if (clean.isEmpty()) return "document.bin";
         if (clean.length() > 80) clean = clean.substring(clean.length() - 80);
         return clean;
     }
 
     private static String resolveDocumentMime(String fileName, String declaredMime) {
-        if (declaredMime != null && !declaredMime.isEmpty()
-                && !"application/octet-stream".equals(declaredMime)
-                && !"*/*".equals(declaredMime)) {
-            return declaredMime;
+        String norm = normalizeMimeType(declaredMime);
+        if (!norm.isEmpty()
+                && !"application/octet-stream".equals(norm)
+                && !"*/*".equals(norm)) {
+            return norm;
         }
         int dot = fileName.lastIndexOf('.');
         if (dot > 0 && dot < fileName.length() - 1) {
