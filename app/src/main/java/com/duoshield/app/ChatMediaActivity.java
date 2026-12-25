@@ -2042,15 +2042,18 @@ public class ChatMediaActivity extends BaseActivity {
                             if (id.equals(p.getId())) { isPlaceholder = true; break; }
                         }
                         if (!isPlaceholder) {
-                            // Already decrypted correctly — just sync status tick
+                            // Already decrypted correctly — sync status tick monotonically via
+                            // partial PAYLOAD_STATUS rebind so cached snapshots never downgrade
+                            // read -> delivered/sent or redraw the whole bubble.
                             String fsStatus = dc.getDocument().getString("status");
-                            if (fsStatus != null) {
-                                adapter.updateMessage(id, msg -> msg.setStatus(fsStatus));
-                            } else {
-                                adapter.updateMessage(id, msg -> {
-                                    if ("pending".equals(msg.getStatus())) msg.setStatus("sent");
-                                });
-                            }
+                            String targetStatus = (fsStatus != null) ? fsStatus : "sent";
+                            adapter.batchUpdateStatus(
+                                    java.util.Collections.singletonList(id), targetStatus);
+                            final String syncId = id;
+                            final String syncStatus = targetStatus;
+                            dbExecutor.execute(() ->
+                                AppDatabase.getInstance(ChatMediaActivity.this)
+                                        .messageDao().advanceStatus(syncId, syncStatus));
                             continue;
                         }
                     }
@@ -2190,7 +2193,8 @@ public class ChatMediaActivity extends BaseActivity {
                             existing.setText(finalM.getText());
                             existing.setEncrypted(false);
                             if (finalM.getStatus() != null
-                                    && !"decrypt_failed".equals(existing.getStatus())) {
+                                    && com.duoshield.app.util.MessageStatusPolicy.canAdvance(
+                                            existing.getStatus(), finalM.getStatus())) {
                                 existing.setStatus(finalM.getStatus());
                             }
                         });

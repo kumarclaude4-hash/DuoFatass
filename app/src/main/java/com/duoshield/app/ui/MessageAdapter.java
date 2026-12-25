@@ -420,7 +420,7 @@ public class MessageAdapter extends RecyclerView.Adapter<RecyclerView.ViewHolder
      * @param ids    message IDs to update
      * @param status new status string (e.g. {@code "read"}, {@code "delivered"})
      */
-    private static final String PAYLOAD_STATUS = "payload_status";
+    static final String PAYLOAD_STATUS = "payload_status";
 
     public void batchUpdateStatus(List<String> ids, String status) {
         if (ids == null || ids.isEmpty() || status == null) return;
