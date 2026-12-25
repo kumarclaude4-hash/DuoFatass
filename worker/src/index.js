@@ -329,6 +329,8 @@ async function isAdminLockoutAuthorized(request, env) {
 const METHOD_TO_OP = { GET: 'read', POST: 'write', PUT: 'write', DELETE: 'delete' };
 const MAX_MULTIPART_PARTS = 10000;
 const MAX_MULTIPART_PART_BYTES = 50 * 1024 * 1024;
+const MAX_MULTIPART_COMPLETE_BODY_BYTES = 128 * 1024;
+const MAX_MULTIPART_ETAG_LENGTH = 256;
 
 function b64urlToBytes(s) {
   const b64 = s.replace(/-/g, '+').replace(/_/g, '/');
@@ -953,6 +955,16 @@ export default {
 
       if (uploadId && uploadId.length <= 256) {
         if (isAbort) {
+          let existing;
+          try {
+            existing = await env.HOT_BUCKET.head(key);
+          } catch {
+            return respond({ error: 'Storage metadata lookup unavailable' }, 503);
+          }
+          const existingUploader = existing?.customMetadata?.uploader;
+          if (existingUploader && existingUploader !== cap.holder) {
+            return respond({ error: 'Only the original uploader may abort uploads for this object' }, 403);
+          }
           try {
             await env.HOT_BUCKET.resumeMultipartUpload(key, uploadId).abort();
           } catch (err) {
@@ -961,10 +973,29 @@ export default {
           return respond({ ok: true, aborted: true, key }, 200);
         }
 
-        // Complete multipart upload
+        // Complete multipart upload — enforce strict body size ceiling before JSON.parse
+        const rawCompleteLen = request.headers.get('Content-Length');
+        if (rawCompleteLen !== null && rawCompleteLen.trim() !== '') {
+          if (!/^\d+$/.test(rawCompleteLen.trim())) {
+            return respond({ error: 'Invalid Content-Length header' }, 400);
+          }
+          const declaredLen = Number(rawCompleteLen.trim());
+          if (!Number.isSafeInteger(declaredLen) || declaredLen > MAX_MULTIPART_COMPLETE_BODY_BYTES) {
+            return respond({ error: 'Multipart completion body too large' }, 413);
+          }
+        }
+        let rawBody;
+        try {
+          rawBody = await request.text();
+        } catch {
+          return respond({ error: 'Malformed multipart completion body' }, 400);
+        }
+        if (rawBody.length > MAX_MULTIPART_COMPLETE_BODY_BYTES) {
+          return respond({ error: 'Multipart completion body too large' }, 413);
+        }
         let body;
         try {
-          body = await request.json();
+          body = JSON.parse(rawBody);
         } catch {
           return respond({ error: 'Malformed multipart completion body' }, 400);
         }
@@ -973,12 +1004,15 @@ export default {
           return respond({ error: 'Invalid or empty multipart parts list' }, 400);
         }
         const sanitizedParts = [];
+        const seenParts = new Set();
         for (const entry of rawParts) {
           const partNumber = Number(entry?.partNumber);
           const etag = typeof entry?.etag === 'string' ? entry.etag.trim() : '';
-          if (!Number.isInteger(partNumber) || partNumber < 1 || partNumber > MAX_MULTIPART_PARTS || !etag) {
-            return respond({ error: 'Invalid part entry in multipart completion' }, 400);
+          if (!Number.isInteger(partNumber) || partNumber < 1 || partNumber > MAX_MULTIPART_PARTS
+              || !etag || etag.length > MAX_MULTIPART_ETAG_LENGTH || seenParts.has(partNumber)) {
+            return respond({ error: 'Invalid or duplicate part entry in multipart completion' }, 400);
           }
+          seenParts.add(partNumber);
           sanitizedParts.push({ partNumber, etag });
         }
         sanitizedParts.sort((a, b) => a.partNumber - b.partNumber);
@@ -1120,12 +1154,40 @@ export default {
           }, 429);
         }
 
+        if (!request.body) {
+          return respond({ error: 'Missing multipart part body' }, 400);
+        }
+        let streamedBytes = 0;
+        let partTooLarge = false;
+        const boundedStream = request.body.pipeThrough(new TransformStream({
+          transform(chunk, controller) {
+            const n = chunk?.byteLength ?? chunk?.length ?? 0;
+            streamedBytes += n;
+            if (streamedBytes > MAX_MULTIPART_PART_BYTES) {
+              partTooLarge = true;
+              controller.error(new Error('PART_TOO_LARGE'));
+              return;
+            }
+            controller.enqueue(chunk);
+          },
+          flush(controller) {
+            if (streamedBytes === 0) {
+              controller.error(new Error('PART_EMPTY'));
+            }
+          },
+        }));
         try {
           const uploadedPart = await env.HOT_BUCKET
             .resumeMultipartUpload(key, uploadId)
-            .uploadPart(partNumber, request.body);
+            .uploadPart(partNumber, boundedStream);
           return respond({ partNumber: uploadedPart.partNumber, etag: uploadedPart.etag }, 200);
         } catch (err) {
+          if (partTooLarge) {
+            return respond({ error: `Multipart part exceeds ${MAX_MULTIPART_PART_BYTES / 1_048_576} MB limit` }, 413);
+          }
+          if (streamedBytes === 0 || err?.message === 'PART_EMPTY') {
+            return respond({ error: 'Multipart part body must not be empty' }, 400);
+          }
           console.error('Multipart uploadPart failed:', err?.message || 'unknown error');
           return respond({ error: 'Multipart part upload failed' }, 400);
         }
