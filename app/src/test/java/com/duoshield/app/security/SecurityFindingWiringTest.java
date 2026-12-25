@@ -580,7 +580,7 @@ public class SecurityFindingWiringTest {
                         && worker.contains("AlbumUploadManifest.toWireMediaItemsJson(items)"));
         String outbox = readProjectFile("app/src/main/java/com/duoshield/app/util/MessageOutboxWorker.java");
         assertTrue("MessageOutboxWorker must preserve mediaType=album for outbox album commits",
-                outbox.contains("else if ("album".equals(messageType))"));
+                outbox.contains("else if (\"album\".equals(messageType))"));
         String chat = readProjectFile("app/src/main/java/com/duoshield/app/ChatMediaActivity.java");
         assertTrue("ChatMediaActivity albums must stage ciphertext and enqueue MediaUploadWorker",
                 chat.contains("pending.albumItemsJson = com.duoshield.app.util.AlbumUploadManifest.encode(stagedItems)")
