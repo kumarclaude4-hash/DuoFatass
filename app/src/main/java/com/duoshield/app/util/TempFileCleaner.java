@@ -137,6 +137,18 @@ public class TempFileCleaner extends Worker {
                 continue;
             }
 
+            if (f.isFile() && f.getName().startsWith(DownloadResumePolicy.PARTIAL_PREFIX)
+                    && f.getName().endsWith(DownloadResumePolicy.PARTIAL_SUFFIX)) {
+                if (ageMs >= DownloadResumePolicy.MAX_PARTIAL_AGE_MS) {
+                    if (f.delete()) {
+                        deleted++;
+                        Log.d(TAG, "Deleted stale partial download: " + f.getName()
+                                + " (age " + (ageMs / 1000) + "s)");
+                    }
+                }
+                continue;
+            }
+
             if (!isTempMediaFile(f.getName())) continue;
             if (ageMs >= MAX_AGE_MS) {
                 if (f.delete()) {
