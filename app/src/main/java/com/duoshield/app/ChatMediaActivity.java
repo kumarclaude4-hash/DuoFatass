@@ -4696,7 +4696,8 @@ public class ChatMediaActivity extends BaseActivity {
                 msg.isChunked(),
                 msg.getTimestamp(),
                 System.currentTimeMillis(),
-                prefetchedMediaCount.get())) {
+                prefetchedMediaCount.get(),
+                DevicePerformanceTier.get(this).mediaPrefetchLimit())) {
             return;
         }
         if (B2StorageHelper.prefetchMediaIfEligible(this, msg.getMediaUrl(), msg.getMediaKey())) {

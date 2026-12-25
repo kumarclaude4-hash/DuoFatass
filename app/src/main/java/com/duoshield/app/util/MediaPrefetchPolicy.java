@@ -53,6 +53,29 @@ public final class MediaPrefetchPolicy {
         if (mediaKey == null || mediaKey.isEmpty()) return false;
         if (messageTs <= 0L) return false;
         if (nowMs - messageTs > MAX_PREFETCH_AGE_MS) return false;
-        return alreadyPrefetchedInSession < MAX_PREFETCH_PER_SESSION;
+        return shouldPrefetch(isUnmeteredNetwork, isFromMe, mediaType, mediaUrl, mediaKey,
+                chunked, messageTs, nowMs, alreadyPrefetchedInSession, MAX_PREFETCH_PER_SESSION);
+    }
+
+    /** Overload allowing callers to supply a device-tier-specific per-session prefetch cap. */
+    public static boolean shouldPrefetch(boolean isUnmeteredNetwork,
+                                         boolean isFromMe,
+                                         String mediaType,
+                                         String mediaUrl,
+                                         String mediaKey,
+                                         boolean chunked,
+                                         long messageTs,
+                                         long nowMs,
+                                         int alreadyPrefetchedInSession,
+                                         int maxPerSession) {
+        if (!isUnmeteredNetwork) return false;
+        if (isFromMe) return false;
+        if (!isEligibleType(mediaType)) return false;
+        if (chunked) return false;
+        if (mediaUrl == null || mediaUrl.isEmpty()) return false;
+        if (mediaKey == null || mediaKey.isEmpty()) return false;
+        if (messageTs <= 0L) return false;
+        if (nowMs - messageTs > MAX_PREFETCH_AGE_MS) return false;
+        return alreadyPrefetchedInSession < Math.max(0, maxPerSession);
     }
 }

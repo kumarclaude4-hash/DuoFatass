@@ -1095,8 +1095,7 @@ public class MessageAdapter extends RecyclerView.Adapter<RecyclerView.ViewHolder
         // ── Timestamp ───────────────────────────────────────────────
         long ts = msg.getTimestamp();
         if (ts > 0) {
-            h.timestampView.setText(new java.text.SimpleDateFormat("HH:mm",
-                java.util.Locale.getDefault()).format(new java.util.Date(ts)));
+            h.timestampView.setText(com.duoshield.app.util.TimeFormatter.formatTimeOnly(ts));
         }
         h.timestampView.setTextSize(android.util.TypedValue.COMPLEX_UNIT_SP,
                 com.duoshield.app.util.ChatCustomizationHelper.getMetaFontSizeSp(bubblePrefs));
@@ -1112,8 +1111,7 @@ public class MessageAdapter extends RecyclerView.Adapter<RecyclerView.ViewHolder
             boolean isRead = "read".equals(msg.getStatus());
             long readAt    = msg.getReadAt();
             if (isMine && isRead && readAt > 0) {
-                String seenTime = new java.text.SimpleDateFormat("HH:mm",
-                        java.util.Locale.getDefault()).format(new java.util.Date(readAt));
+                String seenTime = com.duoshield.app.util.TimeFormatter.formatTimeOnly(readAt);
                 h.tvSeenAt.setText("Seen " + seenTime);
                 h.tvSeenAt.setVisibility(android.view.View.VISIBLE);
             } else {

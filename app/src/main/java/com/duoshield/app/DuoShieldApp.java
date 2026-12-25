@@ -147,6 +147,7 @@ public class DuoShieldApp extends Application implements Configuration.Provider 
         // files and the B2 media cache.
         try {
             DevicePerformanceTier tier = DevicePerformanceTier.get(this);
+            B2StorageHelper.applyPerformanceTier(tier);
             long firestoreCacheBytes = tier.firestoreCacheBytes();
             FirebaseFirestoreSettings settings = new FirebaseFirestoreSettings.Builder()
                     .setLocalCacheSettings(
@@ -283,40 +284,45 @@ public class DuoShieldApp extends Application implements Configuration.Provider 
      */
     private void scheduleDeferredStartupWork() {
         Looper.myQueue().addIdleHandler(() -> {
-            try {
-                // Pre-warm the TCP + TLS connection to B2 so the first upload/download
-                // reuses a pooled socket instead of paying the full ~900-1400 ms handshake.
-                B2StorageHelper.warmConnection();
+            // Dispatch off the main thread once the first frame has drawn so WorkManager's
+            // SQLite Room initialization and periodic work enqueues never block UI touch
+            // handling on slow eMMC storage (e.g. Poco C51).
+            com.duoshield.app.util.SharedExecutors.executeIo(this, () -> {
+                try {
+                    // Pre-warm the TCP + TLS connection to B2 so the first upload/download
+                    // reuses a pooled socket instead of paying the full ~900-1400 ms handshake.
+                    B2StorageHelper.warmConnection();
 
-                // Delete decrypted temp media files (voice_*.3gp, vid_*.mp4) older than 5 min.
-                // Runs every 15 minutes in the background; KEEP policy avoids re-queuing on
-                // each launch.
-                TempFileCleaner.schedule(this);
+                    // Delete decrypted temp media files (voice_*.3gp, vid_*.mp4) older than 5 min.
+                    // Runs every 15 minutes in the background; KEEP policy avoids re-queuing on
+                    // each launch.
+                    TempFileCleaner.schedule(DuoShieldApp.this);
 
-                // Trim the app cache to 50 MB once per day (Bug 16 — was never scheduled).
-                WorkManager.getInstance(this).enqueueUniquePeriodicWork(
-                        "StorageCleanup",
-                        ExistingPeriodicWorkPolicy.KEEP,
-                        new PeriodicWorkRequest.Builder(
-                                StorageCleanupWorker.class, 1, TimeUnit.DAYS)
-                                .setConstraints(new Constraints.Builder()
-                                        .setRequiresBatteryNotLow(true)
-                                        .setRequiresStorageNotLow(true)
-                                        .build())
-                                .build());
+                    // Trim the app cache to 50 MB once per day (Bug 16 — was never scheduled).
+                    WorkManager.getInstance(DuoShieldApp.this).enqueueUniquePeriodicWork(
+                            "StorageCleanup",
+                            ExistingPeriodicWorkPolicy.KEEP,
+                            new PeriodicWorkRequest.Builder(
+                                    StorageCleanupWorker.class, 1, TimeUnit.DAYS)
+                                    .setConstraints(new Constraints.Builder()
+                                            .setRequiresBatteryNotLow(true)
+                                            .setRequiresStorageNotLow(true)
+                                            .build())
+                                    .build());
 
-                // Rotate Signal signed pre-key when it is older than 7 days (checked daily).
-                SignedPreKeyScheduler.schedule(this);
+                    // Rotate Signal signed pre-key when it is older than 7 days (checked daily).
+                    SignedPreKeyScheduler.schedule(DuoShieldApp.this);
 
-                // Purge stale call docs (ringing/missed/timeout older than 24 h) every 12 h.
-                com.duoshield.app.call.CallCleanupWorker.scheduleIfNeeded(this);
+                    // Purge stale call docs (ringing/missed/timeout older than 24 h) every 12 h.
+                    com.duoshield.app.call.CallCleanupWorker.scheduleIfNeeded(DuoShieldApp.this);
 
-                Log.i(TAG, "Deferred startup work scheduled.");
-            } catch (Exception e) {
-                // Housekeeping only: a failure here must never take down the process, and the
-                // work is all periodic so the next launch retries it.
-                Log.w(TAG, "Deferred startup work failed (non-fatal): " + com.duoshield.app.util.LogRedact.error(e));
-            }
+                    Log.i(TAG, "Deferred startup work scheduled.");
+                } catch (Exception e) {
+                    // Housekeeping only: a failure here must never take down the process, and the
+                    // work is all periodic so the next launch retries it.
+                    Log.w(TAG, "Deferred startup work failed (non-fatal): " + com.duoshield.app.util.LogRedact.error(e));
+                }
+            });
             return false; // one-shot
         });
     }
@@ -330,6 +336,7 @@ public class DuoShieldApp extends Application implements Configuration.Provider 
     @Override
     public void onTrimMemory(int level) {
         super.onTrimMemory(level);
+        B2StorageHelper.trimMemory(level);
         if (level >= ComponentCallbacks2.TRIM_MEMORY_MODERATE) {
             Glide.get(this).clearMemory();
         } else if (level >= ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN) {

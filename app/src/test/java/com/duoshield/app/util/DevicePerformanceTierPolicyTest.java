@@ -42,4 +42,26 @@ public class DevicePerformanceTierPolicyTest {
         assertEquals(DevicePerformanceTier.LOW, DevicePerformanceTier.MID.demoted());
         assertEquals(DevicePerformanceTier.MID, DevicePerformanceTier.HIGH.demoted());
     }
+
+    @Test
+    public void pocoC51AndBudgetHelioSocsMatchKnownLowTierSoc() {
+        assertTrue(DevicePerformanceTier.isKnownLowTierSoc("MT6765V/XB", "mt6765", "water"));
+        assertTrue(DevicePerformanceTier.isKnownLowTierSoc("MediaTek Helio G36", "qcom", "poco"));
+        assertTrue(DevicePerformanceTier.isKnownLowTierSoc("", "mt6762", "dandelion"));
+        assertTrue(!DevicePerformanceTier.isKnownLowTierSoc("SM8550", "qcom", "kalama"));
+        assertTrue(!DevicePerformanceTier.isKnownLowTierSoc("Tensor G3", "zuma", "husky"));
+    }
+
+    @Test
+    public void lowTierTightensB2CachesAndPrefetchCap() {
+        DevicePerformanceTier low = DevicePerformanceTier.LOW;
+        DevicePerformanceTier mid = DevicePerformanceTier.MID;
+
+        assertEquals(12 * 1024 * 1024, low.b2MediaCacheBytes());
+        assertEquals(3 * 1024 * 1024, low.b2ThumbCacheBytes());
+        assertEquals(2, low.mediaPrefetchLimit());
+        assertTrue(mid.b2MediaCacheBytes() > low.b2MediaCacheBytes());
+        assertTrue(mid.b2ThumbCacheBytes() > low.b2ThumbCacheBytes());
+        assertTrue(mid.mediaPrefetchLimit() > low.mediaPrefetchLimit());
+    }
 }
