@@ -600,6 +600,10 @@ public class ChatMediaActivity extends BaseActivity {
         recyclerView.setItemViewCacheSize(
                 DevicePerformanceTier.get(this).recyclerViewCacheSize());
         recyclerView.setAdapter(adapter);
+        if (recyclerView.getItemAnimator() instanceof androidx.recyclerview.widget.SimpleItemAnimator) {
+            ((androidx.recyclerview.widget.SimpleItemAnimator) recyclerView.getItemAnimator())
+                    .setSupportsChangeAnimations(false);
+        }
         if (recyclerView.getItemAnimator() != null) {
             recyclerView.getItemAnimator().setChangeDuration(0);
             recyclerView.getItemAnimator().setAddDuration(120);

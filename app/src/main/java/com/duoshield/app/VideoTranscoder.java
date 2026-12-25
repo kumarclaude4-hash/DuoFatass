@@ -45,17 +45,35 @@ public final class VideoTranscoder {
 
     private static final String TAG = "VideoTranscoder";
 
-    /** Long-edge target. 1280x720 keeps the file small without looking degraded. */
-    private static final int  TARGET_LONG_EDGE = 1280;
-    private static final int  TARGET_FRAME_RATE = 30;
-    private static final int  IFRAME_INTERVAL   = 2;
-    private static final long DEQUEUE_TIMEOUT_US = 10_000;
-    private static final String OUT_VIDEO_MIME = MediaFormat.MIMETYPE_VIDEO_AVC;
+    /** Long-edge targets: 854px (480p) on LOW-tier SoCs (e.g. Poco C51 Helio G36), 1280px (720p) otherwise. */
+    private static final int  TARGET_LONG_EDGE      = 1280;
+    private static final int  TARGET_LONG_EDGE_LOW  = 854;
+    private static final int  TARGET_FRAME_RATE     = 30;
+    private static final int  TARGET_FRAME_RATE_LOW = 24;
+    private static final int  IFRAME_INTERVAL       = 2;
+    private static final long DEQUEUE_TIMEOUT_US    = 10_000;
+    private static final String OUT_VIDEO_MIME      = MediaFormat.MIMETYPE_VIDEO_AVC;
 
     /** Assumed audio overhead when budgeting video bitrate. */
     private static final int ASSUMED_AUDIO_BPS = 128_000;
     private static final int MIN_VIDEO_BPS     = 300_000;
     private static final int MAX_VIDEO_BPS     = 6_000_000;
+    private static final int MAX_VIDEO_BPS_LOW = 2_000_000;
+
+    static int targetLongEdgePx(com.duoshield.app.util.DevicePerformanceTier tier) {
+        return tier == com.duoshield.app.util.DevicePerformanceTier.LOW
+                ? TARGET_LONG_EDGE_LOW : TARGET_LONG_EDGE;
+    }
+
+    static int targetFrameRate(com.duoshield.app.util.DevicePerformanceTier tier) {
+        return tier == com.duoshield.app.util.DevicePerformanceTier.LOW
+                ? TARGET_FRAME_RATE_LOW : TARGET_FRAME_RATE;
+    }
+
+    static int maxVideoBitrateBps(com.duoshield.app.util.DevicePerformanceTier tier) {
+        return tier == com.duoshield.app.util.DevicePerformanceTier.LOW
+                ? MAX_VIDEO_BPS_LOW : MAX_VIDEO_BPS;
+    }
 
     public interface Listener {
         /** @param percent 0..100 */
@@ -153,16 +171,19 @@ public final class VideoTranscoder {
                 rotation = probeRotation(ctx, source);
             }
 
-            int[] dims = fitToLongEdge(srcW, srcH, TARGET_LONG_EDGE);
+            com.duoshield.app.util.DevicePerformanceTier tier =
+                    com.duoshield.app.util.DevicePerformanceTier.effectiveTier(ctx);
+            int[] dims = fitToLongEdge(srcW, srcH, targetLongEdgePx(tier));
             int outW = dims[0], outH = dims[1];
 
-            int bitrate = budgetVideoBitrate(targetBytes, durationMs, audioTrack >= 0);
+            int bitrate = budgetVideoBitrate(
+                    targetBytes, durationMs, audioTrack >= 0, maxVideoBitrateBps(tier));
 
             MediaFormat outFormat = MediaFormat.createVideoFormat(OUT_VIDEO_MIME, outW, outH);
             outFormat.setInteger(MediaFormat.KEY_COLOR_FORMAT,
                     MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface);
             outFormat.setInteger(MediaFormat.KEY_BIT_RATE, bitrate);
-            outFormat.setInteger(MediaFormat.KEY_FRAME_RATE, TARGET_FRAME_RATE);
+            outFormat.setInteger(MediaFormat.KEY_FRAME_RATE, targetFrameRate(tier));
             outFormat.setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, IFRAME_INTERVAL);
             outFormat.setInteger(MediaFormat.KEY_BITRATE_MODE,
                     MediaCodecInfo.EncoderCapabilities.BITRATE_MODE_VBR);
@@ -377,13 +398,18 @@ public final class VideoTranscoder {
     }
 
     static int budgetVideoBitrate(long targetBytes, long durationMs, boolean hasAudio) {
+        return budgetVideoBitrate(targetBytes, durationMs, hasAudio, MAX_VIDEO_BPS);
+    }
+
+    static int budgetVideoBitrate(long targetBytes, long durationMs, boolean hasAudio, int maxVideoBps) {
         double seconds = Math.max(1.0, durationMs / 1000.0);
         // Aim for 90% of the ceiling to leave room for container overhead.
         double totalBits = targetBytes * 8 * 0.90;
         double videoBits = totalBits - (hasAudio ? ASSUMED_AUDIO_BPS * seconds : 0);
         int bps = (int) Math.round(videoBits / seconds);
+        int cap = Math.max(MIN_VIDEO_BPS, maxVideoBps);
         if (bps < MIN_VIDEO_BPS) bps = MIN_VIDEO_BPS;
-        if (bps > MAX_VIDEO_BPS) bps = MAX_VIDEO_BPS;
+        if (bps > cap) bps = cap;
         return bps;
     }
 

@@ -295,6 +295,10 @@ public class GroupChatActivity extends BaseActivity {
         recyclerView.setItemViewCacheSize(
                 DevicePerformanceTier.get(this).recyclerViewCacheSize());
         recyclerView.setAdapter(adapter);
+        if (recyclerView.getItemAnimator() instanceof androidx.recyclerview.widget.SimpleItemAnimator) {
+            ((androidx.recyclerview.widget.SimpleItemAnimator) recyclerView.getItemAnimator())
+                    .setSupportsChangeAnimations(false);
+        }
         ChatThemeHelper.apply(recyclerView, getSharedPreferences("duoshield_prefs", MODE_PRIVATE));
 
         // ── Load group from Room, init group key ───────────────────────────

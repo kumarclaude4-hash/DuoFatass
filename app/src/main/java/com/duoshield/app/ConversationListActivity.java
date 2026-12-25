@@ -219,6 +219,10 @@ public class ConversationListActivity extends BaseActivity {
         recyclerView.setItemViewCacheSize(
                 DevicePerformanceTier.get(this).recyclerViewCacheSize());
         recyclerView.setAdapter(adapter);
+        if (recyclerView.getItemAnimator() instanceof androidx.recyclerview.widget.SimpleItemAnimator) {
+            ((androidx.recyclerview.widget.SimpleItemAnimator) recyclerView.getItemAnimator())
+                    .setSupportsChangeAnimations(false);
+        }
         db = FirebaseFirestore.getInstance();
 
         // Call history
