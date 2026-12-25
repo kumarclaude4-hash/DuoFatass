@@ -466,12 +466,13 @@ public class SecurityFindingWiringTest {
     @Test
     public void backgroundMediaUploadUsesCiphertextStagingRoomV31AndOutboxHandoff() throws IOException {
         String db = readProjectFile("app/src/main/java/com/duoshield/app/db/AppDatabase.java");
-        assertTrue("AppDatabase must register PendingMediaUpload at version 33 with MIGRATION_30_31..32_33",
+        assertTrue("AppDatabase must register PendingMediaUpload at version 34 with MIGRATION_30_31..33_34",
                 db.contains("PendingMediaUpload.class")
-                        && db.contains("version = 33")
+                        && db.contains("version = 34")
                         && db.contains("MIGRATION_30_31")
                         && db.contains("MIGRATION_31_32")
                         && db.contains("MIGRATION_32_33")
+                        && db.contains("MIGRATION_33_34")
                         && db.contains("index_pending_media_uploads_nextAttemptAt"));
 
         String worker = readProjectFile("app/src/main/java/com/duoshield/app/util/MediaUploadWorker.java");
@@ -514,6 +515,9 @@ public class SecurityFindingWiringTest {
         assertTrue("MediaUploadWorker must seal group media uploads via GroupCipherHelper",
                 worker.contains("if (job.isGroup)")
                         && worker.contains("GroupCipherHelper.encrypt(envelope, g.groupKey, aad)"));
+        assertTrue("MediaUploadWorker must checkpoint resumable multipart uploads in Room",
+                worker.contains("B2StorageHelper.uploadFileFromDiskResumable(")
+                        && worker.contains(".updateMultipartCheckpoint(job.id, uploadId, partsJson)"));
 
         String groupChat = readProjectFile("app/src/main/java/com/duoshield/app/GroupChatActivity.java");
         assertTrue("GroupChatActivity must stage ciphertext and enqueue MediaUploadWorker",

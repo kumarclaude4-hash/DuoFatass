@@ -13,6 +13,10 @@ public final class MediaUploadPolicy {
     public static final long BASE_BACKOFF_SECONDS = 15L;
     public static final long MAX_BACKOFF_MS = TimeUnit.HOURS.toMillis(6);
     public static final String ENC_SUFFIX = ".enc";
+    /** Staged files larger than 10 MiB use resumable 8 MiB multipart uploads. */
+    public static final long MULTIPART_THRESHOLD_BYTES = 10L * 1024L * 1024L;
+    /** 8 MiB per part (strictly above Cloudflare R2's 5 MiB minimum part size). */
+    public static final long MULTIPART_PART_SIZE_BYTES = 8L * 1024L * 1024L;
 
     private MediaUploadPolicy() {}
 
@@ -36,6 +40,30 @@ public final class MediaUploadPolicy {
                 || errorMessage.contains("[403]")
                 || errorMessage.contains("[404]")
                 || errorMessage.contains("[413]");
+    }
+
+    /** Returns true when {@code fileSizeBytes} should use resumable multipart upload. */
+    public static boolean shouldUseMultipart(long fileSizeBytes) {
+        return fileSizeBytes > MULTIPART_THRESHOLD_BYTES;
+    }
+
+    /** Returns the 1-indexed total number of 8 MiB parts needed for {@code fileSizeBytes}. */
+    public static int totalPartCount(long fileSizeBytes) {
+        if (fileSizeBytes <= 0) return 0;
+        return (int) ((fileSizeBytes + MULTIPART_PART_SIZE_BYTES - 1L) / MULTIPART_PART_SIZE_BYTES);
+    }
+
+    /** Byte offset in the staged ciphertext file for 1-indexed {@code partNumber}. */
+    public static long partOffset(int partNumber) {
+        if (partNumber < 1) throw new IllegalArgumentException("partNumber must be >= 1");
+        return (partNumber - 1L) * MULTIPART_PART_SIZE_BYTES;
+    }
+
+    /** Exact byte length of 1-indexed {@code partNumber} within {@code fileSizeBytes}. */
+    public static long partLength(long fileSizeBytes, int partNumber) {
+        long offset = partOffset(partNumber);
+        if (offset >= fileSizeBytes) return 0L;
+        return Math.min(MULTIPART_PART_SIZE_BYTES, fileSizeBytes - offset);
     }
 
     /** Returns true when the job should be marked permanently failed rather than retried. */

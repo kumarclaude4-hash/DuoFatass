@@ -76,4 +76,22 @@ public class MediaUploadPolicyTest {
         File traversal = new File(stagingDir, "../other/msg-1.enc");
         assertFalse(MediaUploadPolicy.isValidStagedEncFile(stagingDir, traversal));
     }
+
+    @Test
+    public void multipartThresholdAndChunkMathAreExact() {
+        long partSize = MediaUploadPolicy.MULTIPART_PART_SIZE_BYTES;
+        assertFalse(MediaUploadPolicy.shouldUseMultipart(MediaUploadPolicy.MULTIPART_THRESHOLD_BYTES));
+        assertTrue(MediaUploadPolicy.shouldUseMultipart(MediaUploadPolicy.MULTIPART_THRESHOLD_BYTES + 1));
+
+        assertEquals(0, MediaUploadPolicy.totalPartCount(0));
+        assertEquals(1, MediaUploadPolicy.totalPartCount(partSize));
+        assertEquals(2, MediaUploadPolicy.totalPartCount(partSize + 1));
+        assertEquals(3, MediaUploadPolicy.totalPartCount(20L * 1024L * 1024L));
+
+        assertEquals(0L, MediaUploadPolicy.partOffset(1));
+        assertEquals(partSize, MediaUploadPolicy.partOffset(2));
+        assertEquals(partSize, MediaUploadPolicy.partLength(20L * 1024L * 1024L, 1));
+        assertEquals(partSize, MediaUploadPolicy.partLength(20L * 1024L * 1024L, 2));
+        assertEquals(4L * 1024L * 1024L, MediaUploadPolicy.partLength(20L * 1024L * 1024L, 3));
+    }
 }

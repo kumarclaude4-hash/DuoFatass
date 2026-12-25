@@ -20,6 +20,9 @@ public interface PendingMediaUploadDao {
     @Query("UPDATE pending_media_uploads SET attemptCount = :attempts, nextAttemptAt = :nextAt, lastError = :error WHERE id = :id")
     void recordFailure(String id, int attempts, long nextAt, String error);
 
+    @Query("UPDATE pending_media_uploads SET multipartUploadId = :uploadId, completedPartsJson = :partsJson WHERE id = :id")
+    void updateMultipartCheckpoint(String id, String uploadId, String partsJson);
+
     @Query("DELETE FROM pending_media_uploads WHERE id = :id")
     void delete(String id);
 

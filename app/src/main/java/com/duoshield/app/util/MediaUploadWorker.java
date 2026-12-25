@@ -158,10 +158,14 @@ public final class MediaUploadWorker extends Worker {
             try {
                 emitProgress(job.id, job.conversationId, 0);
                 final AtomicInteger lastReportedPct = new AtomicInteger(0);
-                String storagePath = B2StorageHelper.uploadFileFromDisk(
+                String storagePath = B2StorageHelper.uploadFileFromDiskResumable(
                         encFile,
                         job.objectKey,
                         job.mimeType != null ? job.mimeType : "application/octet-stream",
+                        job.multipartUploadId,
+                        job.completedPartsJson,
+                        (uploadId, partsJson) -> database.pendingMediaUploadDao()
+                                .updateMultipartCheckpoint(job.id, uploadId, partsJson),
                         pct -> {
                             int prev = lastReportedPct.get();
                             if (pct == 100 || pct - prev >= 2) {

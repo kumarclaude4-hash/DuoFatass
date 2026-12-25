@@ -73,8 +73,11 @@ function makeKv() {
 
 function makeHotBucket() {
   const objects = new Map(); // key -> { body, size, customMetadata, httpMetadata, httpEtag }
+  const multipart = new Map(); // uploadId -> { key, customMetadata, httpMetadata, parts: Map }
+  let nextUploadSeq = 1;
   return {
     objects,
+    multipart,
     async put(key, body, opts) {
       const buf = body instanceof ArrayBuffer ? body : await new Response(body).arrayBuffer();
       objects.set(key, {
@@ -103,6 +106,48 @@ function makeHotBucket() {
       };
     },
     async delete(key) { objects.delete(key); },
+    async createMultipartUpload(key, opts) {
+      const uploadId = `mpu-${nextUploadSeq++}`;
+      multipart.set(uploadId, {
+        key,
+        customMetadata: opts?.customMetadata ?? {},
+        httpMetadata: opts?.httpMetadata ?? {},
+        parts: new Map(),
+      });
+      return { uploadId, key };
+    },
+    resumeMultipartUpload(key, uploadId) {
+      return {
+        async uploadPart(partNumber, body) {
+          const rec = multipart.get(uploadId);
+          if (!rec || rec.key !== key) throw new Error('NoSuchUpload');
+          const buf = body instanceof ArrayBuffer ? body : await new Response(body).arrayBuffer();
+          const etag = `"part-${partNumber}-${buf.byteLength}"`;
+          rec.parts.set(partNumber, { size: buf.byteLength, etag });
+          return { partNumber, etag };
+        },
+        async complete(parts) {
+          const rec = multipart.get(uploadId);
+          if (!rec || rec.key !== key) throw new Error('NoSuchUpload');
+          let totalSize = 0;
+          for (const part of parts) {
+            const stored = rec.parts.get(part.partNumber);
+            if (!stored || stored.etag !== part.etag) throw new Error('InvalidPart');
+            totalSize += stored.size;
+          }
+          objects.set(key, {
+            size: totalSize,
+            customMetadata: rec.customMetadata,
+            httpMetadata: rec.httpMetadata,
+            httpEtag: `"mpu-etag-${uploadId}"`,
+          });
+          multipart.delete(uploadId);
+        },
+        async abort() {
+          multipart.delete(uploadId);
+        },
+      };
+    },
   };
 }
 
@@ -1497,4 +1542,80 @@ test('unescapeXmlEntities decodes XML entities in a single pass without double-u
     '&lt;&gt;&quot;&apos;&amp;',
     'escaped ampersands followed by entity names must never be double-unescaped',
   );
+});
+
+test('multipart upload: init, uploadPart, complete stores object and credits storage counters', async () => {
+  const env = makeEnv();
+  const key = `media/${CHAT_ID}/video-mpu.mp4`;
+  const writeTok = await mintToken('write', key, 'user-alice');
+
+  const initResp = await worker.fetch(new Request(`https://storage.test/${key}?uploads`, {
+    method: 'POST',
+    headers: { Authorization: `Bearer ${writeTok}` },
+  }), env, ctx);
+  assert.equal(initResp.status, 200);
+  const { uploadId } = await initResp.json();
+  assert.ok(uploadId);
+
+  const p1Resp = await worker.fetch(new Request(`https://storage.test/${key}?uploadId=${encodeURIComponent(uploadId)}&partNumber=1`, {
+    method: 'PUT',
+    headers: { Authorization: `Bearer ${writeTok}`, 'Content-Length': '4' },
+    body: new Uint8Array([1, 2, 3, 4]),
+  }), env, ctx);
+  assert.equal(p1Resp.status, 200);
+  const p1 = await p1Resp.json();
+
+  const p2Resp = await worker.fetch(new Request(`https://storage.test/${key}?uploadId=${encodeURIComponent(uploadId)}&partNumber=2`, {
+    method: 'PUT',
+    headers: { Authorization: `Bearer ${writeTok}`, 'Content-Length': '6' },
+    body: new Uint8Array([5, 6, 7, 8, 9, 10]),
+  }), env, ctx);
+  assert.equal(p2Resp.status, 200);
+  const p2 = await p2Resp.json();
+
+  const compResp = await worker.fetch(new Request(`https://storage.test/${key}?uploadId=${encodeURIComponent(uploadId)}`, {
+    method: 'POST',
+    headers: { Authorization: `Bearer ${writeTok}`, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ parts: [p2, p1] }),
+  }), env, ctx);
+  assert.equal(compResp.status, 200);
+  const completed = await compResp.json();
+  assert.equal(completed.size, 10);
+  assert.equal((await env.HOT_BUCKET.head(key))?.size, 10);
+});
+
+test('multipart upload: enforces uploader ownership (403), bare POST (405), and abort cleanup', async () => {
+  const env = makeEnv();
+  const key = `media/${CHAT_ID}/owned-mpu.mp4`;
+  await env.HOT_BUCKET.put(key, new Uint8Array(10), {
+    customMetadata: { uploadedAt: String(Date.now()), uploader: 'user-alice' },
+  });
+  const bobTok = await mintToken('write', key, 'user-bob');
+  const aliceTok = await mintToken('write', key, 'user-alice');
+
+  const deniedInit = await worker.fetch(new Request(`https://storage.test/${key}?uploads`, {
+    method: 'POST',
+    headers: { Authorization: `Bearer ${bobTok}` },
+  }), env, ctx);
+  assert.equal(deniedInit.status, 403);
+
+  const barePost = await worker.fetch(new Request(`https://storage.test/${key}`, {
+    method: 'POST',
+    headers: { Authorization: `Bearer ${aliceTok}` },
+  }), env, ctx);
+  assert.equal(barePost.status, 405);
+
+  const initResp = await worker.fetch(new Request(`https://storage.test/${key}?uploads`, {
+    method: 'POST',
+    headers: { Authorization: `Bearer ${aliceTok}` },
+  }), env, ctx);
+  const { uploadId } = await initResp.json();
+  assert.equal(env.HOT_BUCKET.multipart.has(uploadId), true);
+
+  const abortResp = await worker.fetch(new Request(`https://storage.test/${key}?uploadId=${encodeURIComponent(uploadId)}&abort=1`, {
+    method: 'POST',
+    headers: { Authorization: `Bearer ${aliceTok}` },
+  }), env, ctx);
+  assert.equal(abortResp.status, 200);
+  assert.equal(env.HOT_BUCKET.multipart.has(uploadId), false);
 });
