@@ -54,6 +54,8 @@ import java.util.concurrent.ConcurrentHashMap;
 public final class SignalCipherHelper {
 
     private static final String TAG = "SignalCipherHelper";
+    /** Hard upper bound on incoming Signal Base64 ciphertext length (256 KiB). */
+    public  static final int    MAX_WIRE_LENGTH = 256 * 1024;
 
     /**
      * One lock object per {@link SignalProtocolAddress} (keyed by its string form), shared
@@ -121,11 +123,19 @@ public final class SignalCipherHelper {
         SignalProtocolAddress address =
                 new SignalProtocolAddress(recipientUid, SignalSessionManager.DEVICE_ID);
         synchronized (lockFor(address)) {
-            SessionCipher     cipher = new SessionCipher(store, address);
-            CiphertextMessage msg    = cipher.encrypt(plaintext.getBytes(StandardCharsets.UTF_8));
-            String            b64   = Base64.encodeToString(msg.serialize(), Base64.NO_WRAP);
+            SessionCipher cipher = new SessionCipher(store, address);
+            byte[] plainBytes = plaintext.getBytes(StandardCharsets.UTF_8);
+            CiphertextMessage msg;
+            try {
+                msg = cipher.encrypt(plainBytes);
+            } finally {
+                java.util.Arrays.fill(plainBytes, (byte) 0);
+            }
+            byte[] serialized = msg.serialize();
+            String b64 = Base64.encodeToString(serialized, Base64.NO_WRAP);
             Log.d(TAG, "encrypt → sigType=" + msg.getType()
-                    + " len=" + msg.serialize().length + " recipient=" + recipientUid);
+                    + " len=" + serialized.length + " recipient="
+                    + com.duoshield.app.util.LogRedact.uid(recipientUid));
             return new EncryptResult(b64, msg.getType());
         }
     }
@@ -148,26 +158,38 @@ public final class SignalCipherHelper {
      */
     public static String decrypt(Context ctx, String senderUid, String ciphertextB64, int sigType)
             throws Exception {
+        if (ciphertextB64 == null || ciphertextB64.isEmpty()) {
+            throw new IllegalArgumentException("Signal ciphertext must not be empty");
+        }
+        if (ciphertextB64.length() > MAX_WIRE_LENGTH) {
+            throw new IllegalArgumentException("Signal ciphertext exceeds maximum allowed size");
+        }
+        if (sigType != CiphertextMessage.PREKEY_TYPE && sigType != CiphertextMessage.WHISPER_TYPE) {
+            throw new IllegalArgumentException("Unsupported sigType " + sigType);
+        }
         byte[]                bytes   = Base64.decode(ciphertextB64, Base64.NO_WRAP);
         DuoShieldSignalStore  store   = DuoShieldSignalStore.getInstance(ctx);
         SignalProtocolAddress address =
                 new SignalProtocolAddress(senderUid, SignalSessionManager.DEVICE_ID);
         synchronized (lockFor(address)) {
             SessionCipher cipher = new SessionCipher(store, address);
-            byte[] plaintext;
-            if (sigType == CiphertextMessage.PREKEY_TYPE) {
-                PreKeySignalMessage msg = new PreKeySignalMessage(bytes);
-                plaintext = cipher.decrypt(msg);
-                Log.d(TAG, "decrypt PreKeySignalMessage from " + senderUid + " OK");
-            } else if (sigType == CiphertextMessage.WHISPER_TYPE) {
-                SignalMessage msg = new SignalMessage(bytes);
-                plaintext = cipher.decrypt(msg);
-                Log.d(TAG, "decrypt SignalMessage from " + senderUid + " OK");
-            } else {
-                throw new IllegalArgumentException(
-                        "Unsupported sigType " + sigType + " from " + senderUid);
+            byte[] plaintext = null;
+            try {
+                if (sigType == CiphertextMessage.PREKEY_TYPE) {
+                    PreKeySignalMessage msg = new PreKeySignalMessage(bytes);
+                    plaintext = cipher.decrypt(msg);
+                    Log.d(TAG, "decrypt PreKeySignalMessage from "
+                            + com.duoshield.app.util.LogRedact.uid(senderUid) + " OK");
+                } else {
+                    SignalMessage msg = new SignalMessage(bytes);
+                    plaintext = cipher.decrypt(msg);
+                    Log.d(TAG, "decrypt SignalMessage from "
+                            + com.duoshield.app.util.LogRedact.uid(senderUid) + " OK");
+                }
+                return new String(plaintext, StandardCharsets.UTF_8);
+            } finally {
+                if (plaintext != null) java.util.Arrays.fill(plaintext, (byte) 0);
             }
-            return new String(plaintext, StandardCharsets.UTF_8);
         }
     }
 }
