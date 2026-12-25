@@ -76,4 +76,14 @@ public class InCallChatCryptoTest {
             fail("Expected oversized wire payload to be rejected");
         } catch (IllegalArgumentException expected) {}
     }
+
+    @Test
+    public void rejectsTruncatedTaglessCiphertext() throws Exception {
+        byte[] key = InCallChatCrypto.deriveCallChatKeyFromSharedSecret(SHARED_SECRET, "call-42");
+        String wire = InCallChatCrypto.PREFIX + java.util.Base64.getEncoder().encodeToString(new byte[16]);
+        try {
+            InCallChatCrypto.decrypt(key, "call-42", "alice", 1L, wire);
+            fail("Expected truncated tagless in-call chat payload to be rejected");
+        } catch (IllegalArgumentException expected) {}
+    }
 }

@@ -40,6 +40,7 @@ public final class InCallChatCrypto {
 
     private static final int IV_LEN_BYTES = 12;
     private static final int GCM_TAG_BITS = 128;
+    private static final int GCM_TAG_BYTES = GCM_TAG_BITS / 8;
     private static final int MAX_PLAINTEXT_BYTES = 2800;
     private static final byte[] HKDF_INFO =
             "DuoShield-InCallChat-v1".getBytes(StandardCharsets.UTF_8);
@@ -62,7 +63,11 @@ public final class InCallChatCrypto {
             String callId) throws Exception {
         byte[] sharedSecret = Curve.calculateAgreement(
                 partnerIdentity.getPublicKey(), myIdentity.getPrivateKey());
-        return deriveCallChatKeyFromSharedSecret(sharedSecret, callId);
+        try {
+            return deriveCallChatKeyFromSharedSecret(sharedSecret, callId);
+        } finally {
+            java.util.Arrays.fill(sharedSecret, (byte) 0);
+        }
     }
 
     /** Deterministic HKDF-SHA256 derivation (exposed for plain-JVM unit tests). */
@@ -72,12 +77,15 @@ public final class InCallChatCrypto {
         Mac extract = Mac.getInstance("HmacSHA256");
         extract.init(new SecretKeySpec(salt.length > 0 ? salt : new byte[32], "HmacSHA256"));
         byte[] prk = extract.doFinal(sharedSecret);
-
-        Mac expand = Mac.getInstance("HmacSHA256");
-        expand.init(new SecretKeySpec(prk, "HmacSHA256"));
-        expand.update(HKDF_INFO);
-        expand.update((byte) 0x01);
-        return expand.doFinal();
+        try {
+            Mac expand = Mac.getInstance("HmacSHA256");
+            expand.init(new SecretKeySpec(prk, "HmacSHA256"));
+            expand.update(HKDF_INFO);
+            expand.update((byte) 0x01);
+            return expand.doFinal();
+        } finally {
+            java.util.Arrays.fill(prk, (byte) 0);
+        }
     }
 
     public static String encrypt(
@@ -125,7 +133,7 @@ public final class InCallChatCrypto {
             throw new IllegalArgumentException("In-call chat payload is too large");
         }
         byte[] combined = Base64.getDecoder().decode(wireText.substring(PREFIX.length()));
-        if (combined.length <= IV_LEN_BYTES) {
+        if (combined.length < IV_LEN_BYTES + GCM_TAG_BYTES) {
             throw new IllegalArgumentException("Truncated in-call chat payload");
         }
         byte[] iv = new byte[IV_LEN_BYTES];

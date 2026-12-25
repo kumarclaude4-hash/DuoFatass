@@ -143,4 +143,26 @@ public class CallSignalingCryptoTest {
             fail("Expected fail-closed rejection of plaintext ICE candidate");
         } catch (IllegalArgumentException expected) {}
     }
+
+    @Test
+    public void rejectsOversizedWireSdpBeforeBase64Decode() throws Exception {
+        byte[] key = CallSignalingCrypto.deriveSignalingKeyFromSharedSecret(SHARED_SECRET, "call-99");
+        char[] oversized = new char[CallSignalingCrypto.MAX_WIRE_LENGTH + 1];
+        java.util.Arrays.fill(oversized, 'A');
+        String wire = CallSignalingCrypto.PREFIX + new String(oversized);
+        try {
+            CallSignalingCrypto.decrypt(key, "call-99", "alice", "bob", CallSignalingCrypto.ROLE_OFFER, wire);
+            fail("Expected oversized wire SDP payload to be rejected");
+        } catch (IllegalArgumentException expected) {}
+    }
+
+    @Test
+    public void rejectsTruncatedTaglessCiphertext() throws Exception {
+        byte[] key = CallSignalingCrypto.deriveSignalingKeyFromSharedSecret(SHARED_SECRET, "call-99");
+        String wire = CallSignalingCrypto.PREFIX + java.util.Base64.getEncoder().encodeToString(new byte[16]);
+        try {
+            CallSignalingCrypto.decrypt(key, "call-99", "alice", "bob", CallSignalingCrypto.ROLE_OFFER, wire);
+            fail("Expected truncated tagless ciphertext to be rejected before Cipher init");
+        } catch (IllegalArgumentException expected) {}
+    }
 }

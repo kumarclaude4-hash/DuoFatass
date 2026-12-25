@@ -841,6 +841,9 @@ public class CallActivity extends AppCompatActivity implements CallSession.UiHoo
         chromeHideHandler.removeCallbacksAndMessages(null);
         stopAvatarPulse();
         if (chatMessageListener != null) { chatMessageListener.remove(); chatMessageListener = null; }
+        byte[] chatKey = callChatKey;
+        callChatKey = null;
+        if (chatKey != null) java.util.Arrays.fill(chatKey, (byte) 0);
         // Cancel the TURN-credential wait if it hasn't fired yet.
         if (turnTimeoutHandler != null) turnTimeoutHandler.removeCallbacksAndMessages(null);
 
@@ -1851,7 +1854,15 @@ public class CallActivity extends AppCompatActivity implements CallSession.UiHoo
 
         if (callChatKey == null && partnerId != null) {
             InCallChatCrypto.resolveKeyAsync(this, partnerId, callId, new InCallChatCrypto.KeyCallback() {
-                @Override public void onKeyReady(byte[] key) { callChatKey = key; }
+                @Override public void onKeyReady(byte[] key) {
+                    if (isFinishing() || isDestroyed()) {
+                        if (key != null) java.util.Arrays.fill(key, (byte) 0);
+                        return;
+                    }
+                    byte[] prev = callChatKey;
+                    callChatKey = key;
+                    if (prev != null && prev != key) java.util.Arrays.fill(prev, (byte) 0);
+                }
                 @Override public void onKeyUnavailable() { }
             });
         }
