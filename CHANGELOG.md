@@ -7,6 +7,11 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ## [Unreleased]
 
+## [1.7] - 2026-12-25
+
+### Fixed (Delivery & Read Ticks)
+- **Monotonic delivery & read ticks + zero-flicker partial rebinds** (PRs #364–#365): added `MessageStatusPolicy` across `MessageAdapter`, `MessageDao.advanceStatus()`, `ChatMediaActivity` (including overlapping Firestore `ADDED` snapshots), and `firestore.rules` so delayed snapshots or `markDeliveredByIds()` can never downgrade `read` → `delivered`/`sent` or `delivered` → `sent`; guarded `last_read_<partnerUid>` cutoffs so `pending`/`uploading`/`failed` rows never falsely show read ticks; persisted `delivered` ticks monotonically to Room; rendered `ic_timer` (0.75 alpha) for `pending` messages; switched `MessageAdapter.batchUpdateStatus()` to `PAYLOAD_STATUS` partial rebinds; and added on-emulator `DeliveryTicksInstrumentedTest`.
+
 ### Security
 - **Android Manifest, Intent, and FileProvider hardening** (PR #360): `SecureShareHelper.openDocument()` now blocks Android installers (`.apk`, `.apks`, `.xapk`, `.apkm`, `.aab`, `application/vnd.android.package-archive`), executables, scripts, and active web content (`.html`, `.svg`, `.js`) from launching via `ACTION_VIEW` so chat documents cannot bypass `AppUpdateHelper` verification; share choosers attach `ClipData.newRawUri` + `FLAG_GRANT_READ_URI_PERMISSION`; `AddContactActivity` gates unauthenticated external deep-link launches, enforces strict `(ACTION_VIEW, duoshield, add, /<canonicalId>)` validation, and canonicalizes QR payloads; `MessageAdapter` restricts link-preview `ACTION_VIEW` launches to `http`/`https` + `CATEGORY_BROWSABLE`.
 - **Firestore Rules schema, membership, and append-only bounds** (PR #359): bound optional `id`/`conversationId` and capped `path`/`thumb`/`caption`/`replyPreview` on 1:1 and group messages; added explicit field allow-list on `groups/*/messages`; required active membership on `groups/*/keys` reads and creator-only schema bounds on writes; locked `calls/*/callerCandidates` and `calleeCandidates` to append-only with schema/size caps + emulator tests.
