@@ -2070,3 +2070,39 @@ describe('Leap #22: Firestore rules schema, size-cap, membership & append-only h
     );
   });
 });
+
+
+describe('Delivery tick monotonicity (sender cannot downgrade read -> delivered)', () => {
+  const CHAT_ID = 'chat_tick_monotonic';
+
+  beforeEach(async () => {
+    await seed(`chats/${CHAT_ID}`, {
+      participants: ['alice', 'bob'],
+      acceptedBy: ['alice', 'bob'],
+    });
+    await seed(`chats/${CHAT_ID}/messages/msg_read`, {
+      sender: 'alice',
+      isEncrypted: true,
+      text: 'cipher',
+      status: 'read',
+    });
+    await seed(`chats/${CHAT_ID}/messages/msg_sent`, {
+      sender: 'alice',
+      isEncrypted: true,
+      text: 'cipher',
+      status: 'sent',
+    });
+  });
+
+  test('sender CANNOT downgrade a read message back to delivered', async () => {
+    await assertFails(
+      asUser('alice').doc(`chats/${CHAT_ID}/messages/msg_read`).update({ status: 'delivered' })
+    );
+  });
+
+  test('sender CAN advance a sent message to delivered', async () => {
+    await assertSucceeds(
+      asUser('alice').doc(`chats/${CHAT_ID}/messages/msg_sent`).update({ status: 'delivered' })
+    );
+  });
+});

@@ -1783,7 +1783,7 @@ public class ChatMediaActivity extends BaseActivity {
                       List<String> toUpdateRoom = new ArrayList<>();
                       for (Message m : allMsgs) {
                           if (myUid != null && myUid.equals(m.getSender())
-                                  && !"read".equals(m.getStatus())
+                                  && com.duoshield.app.util.MessageStatusPolicy.canAdvanceByReadCutoff(m.getStatus())
                                   && m.getTimestamp() <= readCutoff) {
                               if (m.getId() != null) toUpdateRoom.add(m.getId());
                           }
@@ -1793,7 +1793,7 @@ public class ChatMediaActivity extends BaseActivity {
                           dbExecutor.execute(() -> {
                               for (String id : toUpdateRoom) {
                                   AppDatabase.getInstance(ChatMediaActivity.this)
-                                             .messageDao().updateStatus(id, "read");
+                                             .messageDao().advanceStatus(id, "read");
                               }
                           });
                       }
@@ -2271,8 +2271,14 @@ public class ChatMediaActivity extends BaseActivity {
                             // `if (x != null)` guard made removals unsyncable.
                             if (hadReactionsField) msg.setReactions(finalReactions);
                             if (finalStatus != null
-                                    && !"decrypt_failed".equals(msg.getStatus())) {
+                                    && com.duoshield.app.util.MessageStatusPolicy.canAdvance(msg.getStatus(), finalStatus)) {
                                 msg.setStatus(finalStatus);
+                                if ("delivered".equals(finalStatus) || "read".equals(finalStatus)) {
+                                    msg.setDelivered(true);
+                                }
+                                if ("read".equals(finalStatus)) {
+                                    msg.setSeen(true);
+                                }
                             }
                             if (readAtMs > 0)          msg.setReadAt(readAtMs);
                         });
@@ -2284,13 +2290,14 @@ public class ChatMediaActivity extends BaseActivity {
                                 AppDatabase.getInstance(ChatMediaActivity.this)
                                         .messageDao().updateReactions(rId, rJson));
                         }
-                        // Persist status to Room so ticks survive app restarts.
+                        // Persist status monotonically to Room so ticks survive app restarts
+                        // and stale snapshots never downgrade read -> delivered/sent.
                         if (finalStatus != null) {
                             final String persistId     = id;
                             final String persistStatus = finalStatus;
                             dbExecutor.execute(() ->
                                 AppDatabase.getInstance(ChatMediaActivity.this)
-                                        .messageDao().updateStatus(persistId, persistStatus));
+                                        .messageDao().advanceStatus(persistId, persistStatus));
                         }
 
                         // B-3: Re-decrypt edited messages from the partner.
@@ -2385,9 +2392,16 @@ public class ChatMediaActivity extends BaseActivity {
                     }
                 }
                 if (!sentIds.isEmpty()) {
-                    // batchUpdateStatus: single notifyItemChanged per row vs N adapter.updateMessage() calls.
+                    // batchUpdateStatus: partial PAYLOAD_STATUS rebind (no full bubble redraw).
                     adapter.batchUpdateStatus(sentIds, "delivered");
-                    // Persist to Firestore so ticks survive app restarts
+                    // Persist monotonically to Room + Firestore so ticks survive app restarts.
+                    final List<String> persistIds = new ArrayList<>(sentIds);
+                    dbExecutor.execute(() -> {
+                        for (String deliveredId : persistIds) {
+                            AppDatabase.getInstance(ChatMediaActivity.this)
+                                    .messageDao().advanceStatus(deliveredId, "delivered");
+                        }
+                    });
                     DeliveryReceiptHelper.markDeliveredByIds(ChatMediaActivity.this, conversationId, sentIds);
                 }
             }

@@ -240,7 +240,11 @@ service cloud.firestore {
                             ])
                          && (!('text' in request.resource.data.diff(resource.data).affectedKeys())
                              || (request.resource.data.text is string
-                                 && request.resource.data.text.size() < 100000)))
+                                 && request.resource.data.text.size() < 100000))
+                         && (!('status' in request.resource.data.diff(resource.data).affectedKeys())
+                             || (request.resource.data.status in ['sent', 'delivered', 'read']
+                                 && (resource.data.status != 'read'
+                                     || request.resource.data.status == 'read'))))
                         ||
                         (resource.data.sender != request.auth.uid
                          && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
