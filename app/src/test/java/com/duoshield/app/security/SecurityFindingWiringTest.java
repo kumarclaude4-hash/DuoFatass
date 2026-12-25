@@ -641,5 +641,15 @@ public class SecurityFindingWiringTest {
         assertTrue("IncomingCallActivity must surface safety-number warning banner on key change or QR mismatch",
                 incoming.contains("R.id.tvIncomingSafetyWarning")
                         && incoming.contains("SafetyNumberSendPolicy.evaluateBadge("));
+        String callAct = readProjectFile("app/src/main/java/com/duoshield/app/call/CallActivity.java");
+        assertTrue("CallActivity must surface live safety-number warning banner on key change or QR mismatch",
+                callAct.contains("R.id.tvCallSafetyWarning")
+                        && callAct.contains("SafetyNumberSendPolicy.evaluateBadge(")
+                        && callAct.contains("VerificationStore.isSafetyNumberKey("));
+        String inCallChat = readProjectFile("app/src/main/java/com/duoshield/app/call/InCallChatActivity.java");
+        assertTrue("InCallChatActivity must surface live safety-number banner and guard sends",
+                inCallChat.contains("R.id.tvInCallSafetyWarning")
+                        && inCallChat.contains("SafetyNumberSendPolicy.evaluateBadge(")
+                        && inCallChat.contains("SafetyNumberSendPolicy.evaluate("));
     }
 }

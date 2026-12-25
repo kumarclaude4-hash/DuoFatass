@@ -76,7 +76,11 @@ public class InCallChatActivity extends AppCompatActivity {
     private LinearLayoutManager messageLayoutManager;
     private EditText     etMessage;
     private View         tvInCallEmpty;
+    private TextView     tvInCallSafetyWarning;
     private boolean      pendingScrollToBottom = true;
+    private boolean      safetyChangeAcknowledgedForSession = false;
+    private final android.content.SharedPreferences.OnSharedPreferenceChangeListener
+            safetyNumberPrefListener = this::onSafetyNumberPrefChanged;
 
     // ── Floating call PiP ─────────────────────────────────────────────────────
     private FrameLayout         pipContainer;
@@ -221,14 +225,64 @@ public class InCallChatActivity extends AppCompatActivity {
         updatePipParams();
         pipHandler.removeCallbacks(pipRefresh);
         pipHandler.postDelayed(pipRefresh, 1_000L);
+        refreshSafetyNumberWarning();
+        getSharedPreferences("duoshield_prefs", MODE_PRIVATE)
+                .registerOnSharedPreferenceChangeListener(safetyNumberPrefListener);
     }
 
     @Override
     protected void onPause() {
         super.onPause();
         pipHandler.removeCallbacks(pipRefresh);
+        getSharedPreferences("duoshield_prefs", MODE_PRIVATE)
+                .unregisterOnSharedPreferenceChangeListener(safetyNumberPrefListener);
         // In the system PiP window the activity is paused but its video must keep playing.
         if (!isInPictureInPictureMode()) detachPipSink();
+    }
+
+    private void onSafetyNumberPrefChanged(android.content.SharedPreferences prefs, String key) {
+        if (partnerId == null || partnerId.isEmpty()) return;
+        if (!com.duoshield.app.util.VerificationStore.isSafetyNumberKey(key, partnerId)) return;
+        if (com.duoshield.app.util.VerificationStore.isSafetyNumberChanged(this, partnerId)) {
+            safetyChangeAcknowledgedForSession = false;
+        }
+        runOnUiThread(() -> {
+            if (!isFinishing() && !isDestroyed()) {
+                refreshSafetyNumberWarning();
+            }
+        });
+    }
+
+    private void refreshSafetyNumberWarning() {
+        if (tvInCallSafetyWarning == null) return;
+        if (partnerId == null || partnerId.isEmpty()) {
+            tvInCallSafetyWarning.setVisibility(View.GONE);
+            return;
+        }
+        com.duoshield.app.security.SafetyNumberSendPolicy.BadgeState trustState =
+                com.duoshield.app.security.SafetyNumberSendPolicy.evaluateBadge(
+                        false,
+                        com.duoshield.app.util.VerificationStore.isMismatch(this, partnerId),
+                        com.duoshield.app.util.VerificationStore.isSafetyNumberChanged(this, partnerId));
+        if (trustState == com.duoshield.app.security.SafetyNumberSendPolicy.BadgeState.QR_MISMATCH) {
+            tvInCallSafetyWarning.setVisibility(View.VISIBLE);
+            tvInCallSafetyWarning.setText(R.string.call_safety_qr_mismatch);
+            tvInCallSafetyWarning.setTextColor(android.graphics.Color.WHITE);
+            if (tvInCallSafetyWarning.getBackground() != null) {
+                tvInCallSafetyWarning.getBackground().mutate().setTint(
+                        androidx.core.content.ContextCompat.getColor(this, R.color.ds_danger));
+            }
+        } else if (trustState == com.duoshield.app.security.SafetyNumberSendPolicy.BadgeState.KEY_CHANGED) {
+            tvInCallSafetyWarning.setVisibility(View.VISIBLE);
+            tvInCallSafetyWarning.setText(R.string.call_safety_key_changed);
+            tvInCallSafetyWarning.setTextColor(0xFF1A1200);
+            if (tvInCallSafetyWarning.getBackground() != null) {
+                tvInCallSafetyWarning.getBackground().mutate().setTint(
+                        androidx.core.content.ContextCompat.getColor(this, R.color.ds_warning));
+            }
+        } else {
+            tvInCallSafetyWarning.setVisibility(View.GONE);
+        }
     }
 
     // ── System Picture-in-Picture ─────────────────────────────────────────────
@@ -350,7 +404,16 @@ public class InCallChatActivity extends AppCompatActivity {
     private void bindViews() {
         rvMessages    = findViewById(R.id.rvInCallMessages);
         etMessage     = findViewById(R.id.etInCallMessage);
-        tvInCallEmpty = findViewById(R.id.tvInCallEmpty);
+        tvInCallEmpty         = findViewById(R.id.tvInCallEmpty);
+        tvInCallSafetyWarning = findViewById(R.id.tvInCallSafetyWarning);
+        if (tvInCallSafetyWarning != null) {
+            tvInCallSafetyWarning.setOnClickListener(v -> {
+                if (partnerId == null || partnerId.isEmpty()) return;
+                startActivity(new android.content.Intent(this, com.duoshield.app.KeyFingerprintActivity.class)
+                        .putExtra("partner_uid", partnerId)
+                        .putExtra("clear_safety_num_on_match", true));
+            });
+        }
 
         // RecyclerView — stack from end so newest messages appear at the bottom
         adapter = new InCallChatAdapter(messages, partnerName);
@@ -617,7 +680,45 @@ public class InCallChatActivity extends AppCompatActivity {
         if (etMessage == null) return;
         String text = etMessage.getText().toString().trim();
         if (TextUtils.isEmpty(text)) return;
+        guardSendForSafetyNumber(() -> sendMessageNow(text));
+    }
 
+    private void guardSendForSafetyNumber(Runnable onProceed) {
+        if (partnerId == null || partnerId.isEmpty()) {
+            onProceed.run();
+            return;
+        }
+        com.duoshield.app.security.SafetyNumberSendPolicy.Action action =
+                com.duoshield.app.security.SafetyNumberSendPolicy.evaluate(
+                        com.duoshield.app.util.VerificationStore.isMismatch(this, partnerId),
+                        com.duoshield.app.util.VerificationStore.isSafetyNumberChanged(this, partnerId),
+                        safetyChangeAcknowledgedForSession);
+        if (action == com.duoshield.app.security.SafetyNumberSendPolicy.Action.ALLOW) {
+            onProceed.run();
+            return;
+        }
+        boolean isMismatchAction =
+                action == com.duoshield.app.security.SafetyNumberSendPolicy.Action.CONFIRM_MISMATCH;
+        new com.google.android.material.dialog.MaterialAlertDialogBuilder(this)
+                .setTitle(isMismatchAction ? "Safety number mismatch" : "Safety number changed")
+                .setMessage(isMismatchAction
+                        ? "Your last QR verification with this contact failed to match. Only continue if you have confirmed their identity out-of-band."
+                        : "Your partner\u2019s encryption key has changed. Verify their safety number before sending in-call messages.")
+                .setPositiveButton("Verify now", (d, w) -> startActivity(
+                        new android.content.Intent(this, com.duoshield.app.KeyFingerprintActivity.class)
+                                .putExtra("partner_uid", partnerId)
+                                .putExtra("clear_safety_num_on_match", true)))
+                .setNegativeButton("Send anyway", (d, w) -> {
+                    if (!isMismatchAction) {
+                        safetyChangeAcknowledgedForSession = true;
+                    }
+                    onProceed.run();
+                })
+                .setNeutralButton("Cancel", null)
+                .show();
+    }
+
+    private void sendMessageNow(String text) {
         byte[] key = callChatKey;
         if (key == null) {
             android.widget.Toast.makeText(this,
