@@ -24,7 +24,7 @@ import net.sqlcipher.database.SupportFactory;
         PendingMediaUpload.class,
         Contact.class, Group.class, GroupMember.class, CallRecord.class
     },
-    version = 34
+    version = 35
 )
 public abstract class AppDatabase extends RoomDatabase {
 
@@ -146,7 +146,7 @@ public abstract class AppDatabase extends RoomDatabase {
                 MIGRATION_16_17, MIGRATION_17_18, MIGRATION_18_19,
                 MIGRATION_19_20, MIGRATION_20_21, MIGRATION_21_22,
                 MIGRATION_22_23, MIGRATION_23_24, MIGRATION_24_25, MIGRATION_25_26,                 MIGRATION_26_27,
-                MIGRATION_27_28, MIGRATION_28_29, MIGRATION_29_30, MIGRATION_30_31, MIGRATION_31_32, MIGRATION_32_33, MIGRATION_33_34)
+                MIGRATION_27_28, MIGRATION_28_29, MIGRATION_29_30, MIGRATION_30_31, MIGRATION_31_32, MIGRATION_32_33, MIGRATION_33_34, MIGRATION_34_35)
 
             .addCallback(new RoomDatabase.Callback() {
                 @Override public void onCreate(SupportSQLiteDatabase db) {
@@ -420,6 +420,12 @@ public abstract class AppDatabase extends RoomDatabase {
      * maintained by SQLite triggers so Room, Firestore listeners, retries, edits,
      * tombstones, and optimistic sends all follow the same invariant.
      */
+    static final Migration MIGRATION_34_35 = new Migration(34, 35) {
+        @Override public void migrate(SupportSQLiteDatabase db) {
+            db.execSQL("ALTER TABLE pending_media_uploads ADD COLUMN albumItemsJson TEXT");
+        }
+    };
+
     static final Migration MIGRATION_33_34 = new Migration(33, 34) {
         @Override public void migrate(SupportSQLiteDatabase db) {
             db.execSQL("ALTER TABLE pending_media_uploads ADD COLUMN multipartUploadId TEXT");

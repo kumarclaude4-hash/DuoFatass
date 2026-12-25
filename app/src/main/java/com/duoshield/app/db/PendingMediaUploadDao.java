@@ -23,6 +23,12 @@ public interface PendingMediaUploadDao {
     @Query("UPDATE pending_media_uploads SET multipartUploadId = :uploadId, completedPartsJson = :partsJson WHERE id = :id")
     void updateMultipartCheckpoint(String id, String uploadId, String partsJson);
 
+    @Query("UPDATE pending_media_uploads SET albumItemsJson = :albumItemsJson, multipartUploadId = NULL, completedPartsJson = NULL WHERE id = :id")
+    void updateAlbumItemsJson(String id, String albumItemsJson);
+
+    @Query("UPDATE pending_media_uploads SET attemptCount = 0, nextAttemptAt = :now, lastError = NULL WHERE id = :id")
+    void resetForRetry(String id, long now);
+
     @Query("DELETE FROM pending_media_uploads WHERE id = :id")
     void delete(String id);
 

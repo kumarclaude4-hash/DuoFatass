@@ -466,13 +466,14 @@ public class SecurityFindingWiringTest {
     @Test
     public void backgroundMediaUploadUsesCiphertextStagingRoomV31AndOutboxHandoff() throws IOException {
         String db = readProjectFile("app/src/main/java/com/duoshield/app/db/AppDatabase.java");
-        assertTrue("AppDatabase must register PendingMediaUpload at version 34 with MIGRATION_30_31..33_34",
+        assertTrue("AppDatabase must register PendingMediaUpload at version 35 with MIGRATION_30_31..34_35",
                 db.contains("PendingMediaUpload.class")
-                        && db.contains("version = 34")
+                        && db.contains("version = 35")
                         && db.contains("MIGRATION_30_31")
                         && db.contains("MIGRATION_31_32")
                         && db.contains("MIGRATION_32_33")
                         && db.contains("MIGRATION_33_34")
+                        && db.contains("MIGRATION_34_35")
                         && db.contains("index_pending_media_uploads_nextAttemptAt"));
 
         String worker = readProjectFile("app/src/main/java/com/duoshield/app/util/MediaUploadWorker.java");
@@ -565,5 +566,28 @@ public class SecurityFindingWiringTest {
                 adapter.contains("R.id.tv_safety_badge")
                         && adapter.contains("SafetyNumberSendPolicy.BadgeState.QR_MISMATCH")
                         && adapter.contains("SafetyNumberSendPolicy.BadgeState.KEY_CHANGED"));
+    }
+
+    @Test
+    public void multiItemAlbumsRouteThroughResumableMediaUploadWorker() throws IOException {
+        String db = readProjectFile("app/src/main/java/com/duoshield/app/db/AppDatabase.java");
+        assertTrue("AppDatabase must include MIGRATION_34_35 for albumItemsJson",
+                db.contains("MIGRATION_34_35")
+                        && db.contains("ADD COLUMN albumItemsJson TEXT"));
+        String worker = readProjectFile("app/src/main/java/com/duoshield/app/util/MediaUploadWorker.java");
+        assertTrue("MediaUploadWorker must checkpoint and commit resumable album jobs",
+                worker.contains("processAlbumJob(")
+                        && worker.contains(".updateAlbumItemsJson(job.id, updatedJson)")
+                        && worker.contains("AlbumUploadManifest.toWireMediaItemsJson(items)"));
+        String outbox = readProjectFile("app/src/main/java/com/duoshield/app/util/MessageOutboxWorker.java");
+        assertTrue("MessageOutboxWorker must preserve mediaType=album for outbox album commits",
+                outbox.contains("else if (\"album\".equals(messageType))"));
+        String chat = readProjectFile("app/src/main/java/com/duoshield/app/ChatMediaActivity.java");
+        assertTrue("ChatMediaActivity albums must stage ciphertext and enqueue MediaUploadWorker",
+                chat.contains("pending.albumItemsJson = com.duoshield.app.util.AlbumUploadManifest.encode(stagedItems)")
+                        && chat.contains(".resetForRetry(retryId,"));
+        String grp = readProjectFile("app/src/main/java/com/duoshield/app/GroupChatActivity.java");
+        assertTrue("GroupChatActivity albums must stage ciphertext and enqueue MediaUploadWorker",
+                grp.contains("pending.albumItemsJson = com.duoshield.app.util.AlbumUploadManifest.encode(stagedItems)"));
     }
 }
