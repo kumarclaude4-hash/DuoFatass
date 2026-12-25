@@ -299,11 +299,15 @@ public final class SignalKeyManager {
     public static IdentityKeyPair getIdentityKeyPair(Context ctx) {
         String b64 = SecurePrefs.get(ctx).getString(KEY_IDENTITY_KEY_PAIR, null);
         if (b64 == null) return null;
+        byte[] raw = null;
         try {
-            return new IdentityKeyPair(Base64.decode(b64, Base64.NO_WRAP));
+            raw = Base64.decode(b64, Base64.NO_WRAP);
+            return new IdentityKeyPair(raw);
         } catch (Exception e) {
             Log.e(TAG, "IdentityKeyPair deserialisation failed" + " (" + com.duoshield.app.util.LogRedact.error(e) + ")");
             return null;
+        } finally {
+            if (raw != null) java.util.Arrays.fill(raw, (byte) 0);
         }
     }
 
@@ -323,11 +327,15 @@ public final class SignalKeyManager {
     public static SignedPreKeyRecord getSignedPreKey(Context ctx) {
         String b64 = SecurePrefs.get(ctx).getString(KEY_SIGNED_PREKEY, null);
         if (b64 == null) return null;
+        byte[] raw = null;
         try {
-            return new SignedPreKeyRecord(Base64.decode(b64, Base64.NO_WRAP));
+            raw = Base64.decode(b64, Base64.NO_WRAP);
+            return new SignedPreKeyRecord(raw);
         } catch (Exception e) {
             Log.e(TAG, "SignedPreKeyRecord deserialisation failed" + " (" + com.duoshield.app.util.LogRedact.error(e) + ")");
             return null;
+        } finally {
+            if (raw != null) java.util.Arrays.fill(raw, (byte) 0);
         }
     }
 
@@ -341,11 +349,15 @@ public final class SignalKeyManager {
     public static SignedPreKeyRecord getPrevSignedPreKey(Context ctx) {
         String b64 = SecurePrefs.get(ctx).getString(KEY_SIGNED_PREKEY_PREV, null);
         if (b64 == null) return null;
+        byte[] raw = null;
         try {
-            return new SignedPreKeyRecord(Base64.decode(b64, Base64.NO_WRAP));
+            raw = Base64.decode(b64, Base64.NO_WRAP);
+            return new SignedPreKeyRecord(raw);
         } catch (Exception e) {
             Log.e(TAG, "Prev SignedPreKeyRecord deserialisation failed" + " (" + com.duoshield.app.util.LogRedact.error(e) + ")");
             return null;
+        } finally {
+            if (raw != null) java.util.Arrays.fill(raw, (byte) 0);
         }
     }
 
@@ -405,11 +417,15 @@ public final class SignalKeyManager {
         String b64 = SecurePrefs.get(ctx)
                 .getString(KEY_KYBER_PREKEY_PREFIX + id, null);
         if (b64 == null) return null;
+        byte[] raw = null;
         try {
-            return new KyberPreKeyRecord(Base64.decode(b64, Base64.NO_WRAP));
+            raw = Base64.decode(b64, Base64.NO_WRAP);
+            return new KyberPreKeyRecord(raw);
         } catch (Exception e) {
             Log.e(TAG, "KyberPreKeyRecord #" + id + " deserialisation failed" + " (" + com.duoshield.app.util.LogRedact.error(e) + ")");
             return null;
+        } finally {
+            if (raw != null) java.util.Arrays.fill(raw, (byte) 0);
         }
     }
 
@@ -621,11 +637,15 @@ public final class SignalKeyManager {
     public static PreKeyRecord getPreKey(Context ctx, int id) {
         String b64 = SecurePrefs.get(ctx).getString(KEY_PREKEY_PREFIX + id, null);
         if (b64 == null) return null;
+        byte[] raw = null;
         try {
-            return new PreKeyRecord(Base64.decode(b64, Base64.NO_WRAP));
+            raw = Base64.decode(b64, Base64.NO_WRAP);
+            return new PreKeyRecord(raw);
         } catch (Exception e) {
             Log.e(TAG, "PreKeyRecord #" + id + " deserialisation failed" + " (" + com.duoshield.app.util.LogRedact.error(e) + ")");
             return null;
+        } finally {
+            if (raw != null) java.util.Arrays.fill(raw, (byte) 0);
         }
     }
 
