@@ -1328,6 +1328,14 @@ public class GroupChatActivity extends BaseActivity {
         });
     }
 
+    private void deleteGroupCacheTempFile(android.net.Uri fileUri) {
+        if (fileUri != null && "file".equals(fileUri.getScheme()) && fileUri.getPath() != null
+                && fileUri.getPath().startsWith(getCacheDir().getAbsolutePath())) {
+            //noinspection ResultOfMethodCallIgnored
+            new java.io.File(fileUri.getPath()).delete();
+        }
+    }
+
     /** Returns the file size in bytes from ContentResolver, or 0 if unavailable. */
     /** Size of a picked Uri, or -1 when unresolvable. See {@link MediaLimits#sizeOf}. */
     private long getGroupFileSize(Uri uri) {
