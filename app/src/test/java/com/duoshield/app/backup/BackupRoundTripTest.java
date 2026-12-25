@@ -563,4 +563,91 @@ public class BackupRoundTripTest {
         assertFalse("changing the compressed flag must change the AAD bytes",
                 java.util.Arrays.equals(base, BackupCryptoHelper.buildAad("doc-1", "conv-1", false)));
     }
+
+    // ── Rich media / album / chunked / voice-note fidelity ───────────────────
+
+    @Test
+    public void roundTrip_richMediaAlbumChunkedAndVoiceFields() throws Exception {
+        Message original = fullMessage();
+        original.setCaption("Sunset at the pier");
+        original.setMediaItems("[{\"url\":\"b2:a/1.enc\",\"key\":\"k1\",\"type\":\"image\"},"
+                + "{\"url\":\"b2:a/2.enc\",\"key\":\"k2\",\"type\":\"video\"}]");
+        original.setThumb("base64-inline-thumb==");
+        original.setChunked(true);
+        original.setDurationMs(42_500);
+        original.amplitudesCsv = "10,25,80,45,15";
+
+        Message restored = BackupManager.fromJson(BackupManager.toJson(original));
+        assertNotNull(restored);
+        assertEquals("caption must survive backup round-trip",       original.getCaption(),    restored.getCaption());
+        assertEquals("mediaItems must survive backup round-trip",    original.getMediaItems(), restored.getMediaItems());
+        assertEquals("thumb must survive backup round-trip",         original.getThumb(),      restored.getThumb());
+        assertTrue("chunked flag must survive backup round-trip",    restored.isChunked());
+        assertEquals("durationMs must survive backup round-trip",    42_500,                   restored.getDurationMs());
+        assertEquals("amplitudesCsv must survive backup round-trip", "10,25,80,45,15",         restored.amplitudesCsv);
+    }
+
+    @Test
+    public void fromJson_legacyDoc_missingRichMediaFields_defaultsSafely() throws Exception {
+        String legacyJson = "{\"id\":\"old-2\",\"conversationId\":\"conv-1\","
+                + "\"sender\":\"uid-a\",\"text\":\"legacy\",\"timestamp\":1000}";
+        Message restored = BackupManager.fromJson(legacyJson);
+        assertNotNull(restored);
+        assertEquals("", restored.getCaption());
+        assertNull(restored.getMediaItems());
+        assertNull(restored.getThumb());
+        assertFalse(restored.isChunked());
+        assertEquals(0, restored.getDurationMs());
+        assertNull(restored.amplitudesCsv);
+    }
+
+    // ── BackupCryptoHelper hardening ──────────────────────────────────────────
+
+    @Test
+    public void hmac_malformedHex_returnsFalseWithoutThrowing() {
+        byte[] key = testKey();
+        assertFalse("odd-length hex must return false", BackupCryptoHelper.verifyHmac(key, "hi", "abc"));
+        assertFalse("non-hex chars must return false",
+                BackupCryptoHelper.verifyHmac(key, "hi",
+                        "zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz"));
+        assertFalse("short hex must return false", BackupCryptoHelper.verifyHmac(key, "hi", "abcd"));
+    }
+
+    @Test
+    public void decryptCompressed_exceedsMaxDecompressedBytes_throwsIOException() throws Exception {
+        byte[] key = testKey();
+        // Highly compressible payload just over MAX_DECOMPRESSED_BYTES (16 MiB + 1 KiB)
+        int oversize = BackupCryptoHelper.MAX_DECOMPRESSED_BYTES + 1024;
+        char[] zeros = new char[oversize];
+        java.util.Arrays.fill(zeros, 'A');
+        String blob = BackupCryptoHelper.encryptCompressed(key, new String(zeros));
+        try {
+            BackupCryptoHelper.decryptCompressed(key, blob);
+            fail("decryptCompressed must reject payloads exceeding MAX_DECOMPRESSED_BYTES");
+        } catch (java.io.IOException expected) {
+            assertTrue(expected.getMessage().contains("maximum decompressed size"));
+        }
+    }
+
+    // ── MediaRestoreHelper album & dedup extraction ──────────────────────────
+
+    @Test
+    public void mediaRestore_extractMediaEntries_handlesSingleAlbumAndDeduplicates() {
+        Message single = new Message("m1", "c1", "u1", "", 1L, false, "b2:single.enc", "image");
+        single.setMediaKey("key-single");
+
+        Message album = new Message("m2", "c1", "u1", "", 2L, false, null, "album");
+        album.setMediaItems("[{\"url\":\"b2:alb1.enc\",\"key\":\"k1\",\"type\":\"image\"},"
+                + "{\"url\":\"b2:single.enc\",\"key\":\"key-single\",\"type\":\"image\"},"
+                + "{\"url\":\"b2:alb2.enc\",\"key\":\"k2\",\"type\":\"video\"},"
+                + "{\"url\":\"https://ignored.example/x\",\"key\":\"k3\"},"
+                + "{\"url\":\"b2:nokey.enc\",\"key\":\"\"}]");
+
+        java.util.List<MediaRestoreHelper.MediaEntry> entries =
+                MediaRestoreHelper.extractMediaEntries(java.util.Arrays.asList(single, album));
+        assertEquals(3, entries.size());
+        assertEquals("b2:single.enc", entries.get(0).path);
+        assertEquals("b2:alb1.enc",   entries.get(1).path);
+        assertEquals("b2:alb2.enc",   entries.get(2).path);
+    }
 }

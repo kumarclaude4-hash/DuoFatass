@@ -63,6 +63,8 @@ public final class BackupCryptoHelper {
     private static final String HMAC_INFO    = "DUOSHIELD_BACKUP_HMAC_V1";
     private static final int    GCM_TAG_BITS = 128;
     private static final int    IV_LEN       = 12;
+    /** Hard upper bound on GZIP-decompressed backup payload size (16 MiB) to prevent zip-bomb OOMs. */
+    public  static final int    MAX_DECOMPRESSED_BYTES = 16 * 1024 * 1024;
 
     private BackupCryptoHelper() {}
 
@@ -200,10 +202,11 @@ public final class BackupCryptoHelper {
      */
     public static boolean verifyHmac(byte[] backupKey, String plaintext, String expectedHmacHex) {
         if (expectedHmacHex == null || expectedHmacHex.isEmpty()) return false; // caller must use legacy path
+        byte[] expected = hexToBytes(expectedHmacHex);
+        if (expected == null || expected.length != 32) return false;
         try {
-            byte[] expected = hexToBytes(expectedHmacHex);
-            byte[] actual   = hexToBytes(computeHmac(backupKey, plaintext));
-            return MessageDigest.isEqual(expected, actual);
+            byte[] actual = hexToBytes(computeHmac(backupKey, plaintext));
+            return actual != null && MessageDigest.isEqual(expected, actual);
         } catch (Exception e) {
             Log.e(TAG, "verifyHmac: failed" + " (" + com.duoshield.app.util.LogRedact.error(e) + ")");
             return false;
@@ -216,12 +219,21 @@ public final class BackupCryptoHelper {
         return sb.toString();
     }
 
+    /**
+     * Strictly decodes an even-length hexadecimal string. Returns {@code null} on
+     * odd length or any non-hexadecimal character instead of throwing or silently
+     * producing corrupted bytes.
+     */
     private static byte[] hexToBytes(String hex) {
+        if (hex == null) return null;
         int len = hex.length();
+        if ((len & 1) != 0) return null;
         byte[] out = new byte[len / 2];
         for (int i = 0; i < len; i += 2) {
-            out[i / 2] = (byte) ((Character.digit(hex.charAt(i), 16) << 4)
-                    + Character.digit(hex.charAt(i + 1), 16));
+            int hi = Character.digit(hex.charAt(i), 16);
+            int lo = Character.digit(hex.charAt(i + 1), 16);
+            if (hi < 0 || lo < 0) return null;
+            out[i / 2] = (byte) ((hi << 4) | lo);
         }
         return out;
     }
@@ -359,14 +371,26 @@ public final class BackupCryptoHelper {
         if (aad != null && aad.length > 0) cipher.updateAAD(aad);
         byte[] compressed = cipher.doFinal(enc);
 
-        // Step 2: GZIP decompress
-        ByteArrayInputStream bis = new ByteArrayInputStream(compressed);
-        ByteArrayOutputStream out = new ByteArrayOutputStream();
-        try (GZIPInputStream gis = new GZIPInputStream(bis)) {
-            byte[] buf = new byte[4096];
-            int n;
-            while ((n = gis.read(buf)) != -1) out.write(buf, 0, n);
+        // Step 2: Bounded GZIP decompress (prevents zip-bomb OOM on tampered/corrupt blobs)
+        try {
+            ByteArrayInputStream bis = new ByteArrayInputStream(compressed);
+            ByteArrayOutputStream out = new ByteArrayOutputStream();
+            try (GZIPInputStream gis = new GZIPInputStream(bis)) {
+                byte[] buf = new byte[4096];
+                int n;
+                int total = 0;
+                while ((n = gis.read(buf)) != -1) {
+                    total += n;
+                    if (total > MAX_DECOMPRESSED_BYTES) {
+                        throw new java.io.IOException(
+                                "Backup payload exceeds maximum decompressed size");
+                    }
+                    out.write(buf, 0, n);
+                }
+            }
+            return out.toString("UTF-8");
+        } finally {
+            java.util.Arrays.fill(compressed, (byte) 0);
         }
-        return out.toString("UTF-8");
     }
 }

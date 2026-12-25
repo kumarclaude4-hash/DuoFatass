@@ -6,31 +6,26 @@ import android.util.Log;
 import com.duoshield.app.models.Message;
 import com.duoshield.app.util.B2StorageHelper;
 
+import org.json.JSONArray;
+import org.json.JSONObject;
+
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 
 /**
- * Pre-downloads and caches B2 media files that belong to restored messages.
+ * Pre-downloads and warms the in-memory decrypted media cache for B2/R2 media files
+ * belonging to restored messages (both single-media and multi-item album messages).
  *
- * Called from {@link com.duoshield.app.ui.RestoreFromSeedActivity} after
- * {@link BackupManager#restoreAllSync} completes.  It runs each download on a
- * bounded thread pool and writes the decrypted bytes to the persistent disk cache
- * ({@code filesDir/b2_cache/}) so photos, videos, and voice notes load instantly
- * when the user opens any chat — even without a network connection.
- *
- * <h3>Design choices</h3>
- * <ul>
- *   <li>Max 4 concurrent downloads to stay within B2 rate limits.</li>
- *   <li>Total wall-clock budget: 5 minutes.  Any files not downloaded within that
- *       window will fall back to the normal on-demand download path in
- *       {@link B2StorageHelper#loadMedia(Context, String, String,
- *       B2StorageHelper.MediaCallback)}.</li>
- *   <li>404 / network errors are logged and skipped — a missing B2 file is not
- *       fatal (message still shows, media placeholder is displayed).</li>
- * </ul>
+ * <p>Called from {@link com.duoshield.app.ui.RestoreFromSeedActivity} after
+ * {@link BackupManager#restoreAllSync} completes. Runs on a bounded 4-thread pool with a
+ * 5-minute wall-clock budget; 404 or transient errors are skipped so remaining media loads
+ * on demand.
  */
 public final class MediaRestoreHelper {
 
@@ -39,6 +34,17 @@ public final class MediaRestoreHelper {
     private static final long   TIMEOUT_MIN = 5;
 
     private MediaRestoreHelper() {}
+
+    /** Deduplicated (b2Path, mediaKey) pair extracted from restored messages. */
+    static final class MediaEntry {
+        final String path;
+        final String key;
+
+        MediaEntry(String path, String key) {
+            this.path = path;
+            this.key  = key;
+        }
+    }
 
     /**
      * Callback for media pre-cache progress reporting.
@@ -53,11 +59,47 @@ public final class MediaRestoreHelper {
     }
 
     /**
+     * Extracts unique, valid B2/R2 media entries from {@code messages}, covering both
+     * single-media attachments ({@code mediaUrl}/{@code mediaKey}) and multi-item album
+     * attachments ({@code mediaItems} JSON array). Package-private for unit testing.
+     */
+    static List<MediaEntry> extractMediaEntries(List<Message> messages) {
+        Map<String, MediaEntry> unique = new LinkedHashMap<>();
+        if (messages == null || messages.isEmpty()) return new ArrayList<>();
+
+        for (Message msg : messages) {
+            if (msg == null) continue;
+            addIfEligible(unique, msg.getMediaUrl(), msg.getMediaKey());
+
+            String itemsJson = msg.getMediaItems();
+            if (itemsJson != null && !itemsJson.isEmpty()) {
+                try {
+                    JSONArray arr = new JSONArray(itemsJson);
+                    for (int i = 0; i < arr.length(); i++) {
+                        JSONObject item = arr.optJSONObject(i);
+                        if (item == null) continue;
+                        addIfEligible(unique, item.optString("url", null), item.optString("key", null));
+                    }
+                } catch (Exception e) {
+                    Log.w(TAG, "extractMediaEntries: skipping malformed mediaItems ("
+                            + com.duoshield.app.util.LogRedact.error(e) + ")");
+                }
+            }
+        }
+        return new ArrayList<>(unique.values());
+    }
+
+    private static void addIfEligible(Map<String, MediaEntry> unique, String path, String key) {
+        if (!B2StorageHelper.isB2Path(path)) return;
+        if (key == null || key.isEmpty()) return;
+        if (!unique.containsKey(path)) {
+            unique.put(path, new MediaEntry(path, key));
+        }
+    }
+
+    /**
      * Synchronously pre-caches all B2 media referenced by {@code messages}.
      * Must be called on a background thread.
-     *
-     * @param ctx      application context (required for disk cache writes)
-     * @param messages list of restored messages; non-B2 paths are silently skipped
      */
     public static void preCacheMedia(Context ctx, List<Message> messages) {
         preCacheMedia(ctx, messages, null);
@@ -67,43 +109,31 @@ public final class MediaRestoreHelper {
      * Synchronously pre-caches all B2 media referenced by {@code messages},
      * reporting progress via {@code callback}.
      * Must be called on a background thread.
-     *
-     * @param ctx      application context (required for disk cache writes)
-     * @param messages list of restored messages; non-B2 paths are silently skipped
-     * @param callback optional progress callback; may be null
      */
     public static void preCacheMedia(Context ctx, List<Message> messages,
                                      ProgressCallback callback) {
         if (ctx == null || messages == null || messages.isEmpty()) return;
 
-        java.util.List<Message> b2Messages = new java.util.ArrayList<>();
-        for (Message msg : messages) {
-            String mediaUrl = msg.getMediaUrl();
-            String mediaKey = msg.getMediaKey();
-            if (!B2StorageHelper.isB2Path(mediaUrl)) continue;
-            if (mediaKey == null || mediaKey.isEmpty()) continue;
-            b2Messages.add(msg);
-        }
-
-        if (b2Messages.isEmpty()) {
+        List<MediaEntry> entries = extractMediaEntries(messages);
+        if (entries.isEmpty()) {
             Log.d(TAG, "No B2 media to pre-cache.");
             return;
         }
 
-        final int total = b2Messages.size();
+        final int total = entries.size();
         if (callback != null) callback.onProgress(0, total);
 
         ExecutorService pool = Executors.newFixedThreadPool(MAX_THREADS);
         AtomicInteger   done = new AtomicInteger(0);
 
-        for (Message msg : b2Messages) {
-            final String path = msg.getMediaUrl();
-            final String key  = msg.getMediaKey();
+        for (MediaEntry entry : entries) {
             pool.submit(() -> {
                 try {
-                    B2StorageHelper.preCacheSync(ctx, path, key);
+                    B2StorageHelper.preCacheSync(ctx, entry.path, entry.key);
                 } catch (Exception e) {
-                    Log.w(TAG, "preCacheMedia: failed for " + com.duoshield.app.util.LogRedact.metadata(path) + " (" + com.duoshield.app.util.LogRedact.error(e) + ")");
+                    Log.w(TAG, "preCacheMedia: failed for "
+                            + com.duoshield.app.util.LogRedact.metadata(entry.path)
+                            + " (" + com.duoshield.app.util.LogRedact.error(e) + ")");
                 } finally {
                     int d = done.incrementAndGet();
                     if (callback != null) callback.onProgress(d, total);
@@ -111,21 +141,9 @@ public final class MediaRestoreHelper {
             });
         }
 
-        // Re-wrap with correct total: replace the 0 sentinel in the lambda above
-        // by resetting and using a second AtomicInteger that holds the total.
-        // Simpler approach: re-submit an accounting task that re-fires progress
-        // with the real total each time done increments.  Instead, we use the
-        // simpler pattern below: a separate monitor thread polls and re-fires.
-
-        // Actually the cleanest way: re-submit jobs referencing an AtomicInteger[total].
-        // Since the pool is already submitted above, we piggy-back via a wrapper executor
-        // that tracks (done, total) cleanly.  For shipped code we use a simple polling
-        // approach via awaitTermination with intermediate checks.
-
         Log.d(TAG, "Pre-caching " + total + " media file(s)…");
         pool.shutdown();
 
-        // Poll while waiting, firing progress callbacks at ~1-second intervals.
         long deadline = System.currentTimeMillis() + TimeUnit.MINUTES.toMillis(TIMEOUT_MIN);
         try {
             while (!pool.awaitTermination(500, TimeUnit.MILLISECONDS)) {
@@ -136,7 +154,6 @@ public final class MediaRestoreHelper {
                     break;
                 }
             }
-            // Final callback with actual total
             if (callback != null) callback.onProgress(done.get(), total);
             Log.d(TAG, "Media pre-cache complete (" + done.get() + "/" + total + ").");
         } catch (InterruptedException e) {

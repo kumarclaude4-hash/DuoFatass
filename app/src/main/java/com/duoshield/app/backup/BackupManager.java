@@ -1172,6 +1172,12 @@ public final class BackupManager {
         o.put("forwarded",     m.isForwarded());
         o.put("edited",        m.isEdited());
         o.put("starred",       m.starred);
+        o.put("caption",       nvl(m.getCaption()));
+        o.put("mediaItems",    nvl(m.getMediaItems()));
+        o.put("thumb",         nvl(m.getThumb()));
+        o.put("chunked",       m.isChunked());
+        o.put("durationMs",    m.getDurationMs());
+        o.put("amplitudesCsv", nvl(m.amplitudesCsv));
         return o.toString();
     }
 
@@ -1199,6 +1205,10 @@ public final class BackupManager {
         String reacts= o.optString("reactions",    null);
         String stat  = o.optString("status",       null);
         String mKey  = o.optString("mediaKey",     null);
+        String cap   = o.optString("caption",      "");
+        String items = o.optString("mediaItems",   null);
+        String thumb = o.optString("thumb",        null);
+        String amps  = o.optString("amplitudesCsv", null);
 
         if (rId   != null && !rId.isEmpty())   m.setReplyToId(rId);
         if (rPrev != null && !rPrev.isEmpty())  m.setReplyPreview(rPrev);
@@ -1206,11 +1216,17 @@ public final class BackupManager {
         if (reacts!= null && !reacts.isEmpty()) m.setReactions(reacts);
         if (stat  != null && !stat.isEmpty())   m.setStatus(stat);
         if (mKey  != null && !mKey.isEmpty())   m.setMediaKey(mKey);
+        if (cap   != null && !cap.isEmpty())    m.setCaption(cap);
+        if (items != null && !items.isEmpty())  m.setMediaItems(items);
+        if (thumb != null && !thumb.isEmpty())  m.setThumb(thumb);
+        if (amps  != null && !amps.isEmpty())   m.amplitudesCsv = amps;
 
-        // Fields added in later Room versions — default to false for legacy docs
+        // Fields added in later Room versions — default safely for legacy docs
         m.setForwarded(o.optBoolean("forwarded", false));
         m.setEdited(o.optBoolean("edited",       false));
         m.setDeleted(o.optBoolean("isDeleted",   false));
+        m.setChunked(o.optBoolean("chunked",     false));
+        m.setDurationMs(o.optInt("durationMs",   0));
         m.starred = o.optBoolean("starred",      false);
 
         return m;
