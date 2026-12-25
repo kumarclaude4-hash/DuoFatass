@@ -30,6 +30,19 @@ public class ForwardMessageHelper {
     public static void forward(Context ctx, Message msg,
                                String convId, String myUid, String partnerUid) {
         if (msg == null) return;
+        com.duoshield.app.security.SafetyNumberSendPolicy.BackgroundSendDecision trust =
+                com.duoshield.app.security.SafetyNumberSendPolicy.evaluateBackgroundSend(
+                        false,
+                        VerificationStore.isMismatch(ctx, partnerUid),
+                        VerificationStore.isSafetyNumberChanged(ctx, partnerUid));
+        if (trust != com.duoshield.app.security.SafetyNumberSendPolicy.BackgroundSendDecision.ALLOW) {
+            Toast.makeText(ctx,
+                    trust == com.duoshield.app.security.SafetyNumberSendPolicy.BackgroundSendDecision.BLOCK_QR_MISMATCH
+                            ? "Cannot forward — contact's safety number failed verification."
+                            : "Cannot forward — contact's safety number changed. Verify in chat first.",
+                    Toast.LENGTH_LONG).show();
+            return;
+        }
         String type = msg.getMediaType();
         if (type == null) type = "text";
 

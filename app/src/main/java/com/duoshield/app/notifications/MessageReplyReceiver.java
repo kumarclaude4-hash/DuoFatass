@@ -61,7 +61,31 @@ public class MessageReplyReceiver extends BroadcastReceiver {
         // Show a notification prompting the user to open the app instead of silently
         // dropping the message (showOpenAppNotification was previously dead code).
         if (partnerUid == null || !com.duoshield.app.crypto.signal.SignalKeyManager.isInitialized(context)) {
-            showOpenAppNotification(context);
+            showOpenAppNotification(context,
+                    "Open DuoShield to reply securely — encryption key not loaded.");
+            return;
+        }
+
+        // Enforce App Lock and Signal safety-number verification on notification inline replies
+        // so neither lock-screen replies nor unverified/mismatched keys can bypass the in-chat guard.
+        com.duoshield.app.security.SafetyNumberSendPolicy.BackgroundSendDecision decision =
+                com.duoshield.app.security.SafetyNumberSendPolicy.evaluateBackgroundSend(
+                        com.duoshield.app.util.AppLockManager.shouldLock(context),
+                        com.duoshield.app.util.VerificationStore.isMismatch(context, partnerUid),
+                        com.duoshield.app.util.VerificationStore.isSafetyNumberChanged(context, partnerUid));
+        if (decision == com.duoshield.app.security.SafetyNumberSendPolicy.BackgroundSendDecision.BLOCK_QR_MISMATCH) {
+            showOpenAppNotification(context,
+                    "Open DuoShield — safety number verification failed. Verify before replying.");
+            return;
+        }
+        if (decision == com.duoshield.app.security.SafetyNumberSendPolicy.BackgroundSendDecision.BLOCK_KEY_CHANGED) {
+            showOpenAppNotification(context,
+                    "Open DuoShield — contact's safety number changed. Verify before replying.");
+            return;
+        }
+        if (decision == com.duoshield.app.security.SafetyNumberSendPolicy.BackgroundSendDecision.BLOCK_APP_LOCKED) {
+            showOpenAppNotification(context,
+                    "Unlock DuoShield to reply securely.");
             return;
         }
 
@@ -84,7 +108,7 @@ public class MessageReplyReceiver extends BroadcastReceiver {
      * Shows a notification telling the user to open the app to reply securely.
      * This replaces the inline-reply action so they know the reply was NOT sent.
      */
-    private void showOpenAppNotification(Context context) {
+    private void showOpenAppNotification(Context context, String message) {
         Intent openIntent = new Intent(context, MainActivity.class);
         openIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TOP);
         PendingIntent pi = PendingIntent.getActivity(
@@ -95,7 +119,7 @@ public class MessageReplyReceiver extends BroadcastReceiver {
                 context, NotificationHelper.CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_lock)
             .setContentTitle("Reply not sent")
-            .setContentText("Open DuoShield to reply securely — encryption key not loaded.")
+            .setContentText(message)
             .setPriority(NotificationCompat.PRIORITY_HIGH)
             .setAutoCancel(true)
             .setContentIntent(pi);

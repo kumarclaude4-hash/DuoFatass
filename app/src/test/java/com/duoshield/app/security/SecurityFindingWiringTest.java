@@ -612,4 +612,19 @@ public class SecurityFindingWiringTest {
                         && !grp.contains("uploadGroupMediaWithRetry(")
                         && !grp.contains("sendGroupAlbumMessage("));
     }
+
+    @Test
+    public void backgroundSendPathsEnforceSafetyNumberAndAppLockPolicy() throws IOException {
+        String reply = readProjectFile("app/src/main/java/com/duoshield/app/notifications/MessageReplyReceiver.java");
+        assertTrue("MessageReplyReceiver must enforce SafetyNumberSendPolicy and AppLockManager",
+                reply.contains("SafetyNumberSendPolicy.evaluateBackgroundSend(")
+                        && reply.contains("AppLockManager.shouldLock(context)")
+                        && reply.contains("VerificationStore.isMismatch(context, partnerUid)"));
+        String fwd = readProjectFile("app/src/main/java/com/duoshield/app/util/ForwardMessageHelper.java");
+        assertTrue("ForwardMessageHelper must enforce SafetyNumberSendPolicy before forwarding",
+                fwd.contains("SafetyNumberSendPolicy.evaluateBackgroundSend("));
+        String mb = readProjectFile("app/src/main/java/com/duoshield/app/util/MessageBuilder.java");
+        assertTrue("MessageBuilder must enforce SafetyNumberSendPolicy as defense in depth",
+                mb.contains("SafetyNumberSendPolicy.evaluateBackgroundSend("));
+    }
 }
