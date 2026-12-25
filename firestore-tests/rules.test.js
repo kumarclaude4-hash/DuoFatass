@@ -1880,3 +1880,193 @@ describe("S05-M3: admin session ledger collections are server-only", () => {
     }
   });
 });
+
+
+// ─────────────────────────────────────────────────────────────────────────────
+// SCHEMA, SIZE-CAP, ID-BINDING & APPEND-ONLY HARDENING (Leap #22)
+// ─────────────────────────────────────────────────────────────────────────────
+
+describe('Leap #22: Firestore rules schema, size-cap, membership & append-only hardening', () => {
+  const CHAT_ID = 'chat_hardening';
+  const GROUP_ID = 'group_hardening';
+  const CALL_ID = 'call_hardening';
+
+  beforeEach(async () => {
+    await seed(`chats/${CHAT_ID}`, {
+      participants: ['alice', 'bob'],
+      acceptedBy: ['alice', 'bob'],
+    });
+    await seed(`groups/${GROUP_ID}`, {
+      members: ['alice', 'bob'],
+      createdBy: 'alice',
+    });
+    await seed(`groups/${GROUP_ID}/keys/carol`, {
+      encryptedKey: 'stale_key_for_removed_member',
+    });
+    await seed(`calls/${CALL_ID}`, {
+      callerId: 'alice',
+      calleeId: 'bob',
+      chatId: CHAT_ID,
+      status: 'ringing',
+    });
+  });
+
+  test('chats/messages rejects mismatched id or conversationId on create', async () => {
+    await assertFails(
+      asUser('alice').doc(`chats/${CHAT_ID}/messages/msg_real`).set({
+        id: 'msg_spoofed',
+        sender: 'alice',
+        isEncrypted: true,
+        text: 'ciphertext',
+      })
+    );
+    await assertFails(
+      asUser('alice').doc(`chats/${CHAT_ID}/messages/msg_real2`).set({
+        id: 'msg_real2',
+        conversationId: 'other_chat',
+        sender: 'alice',
+        isEncrypted: true,
+        text: 'ciphertext',
+      })
+    );
+  });
+
+  test('chats/messages rejects oversized path or thumb on create and accepts bounded values', async () => {
+    await assertFails(
+      asUser('alice').doc(`chats/${CHAT_ID}/messages/msg_big_path`).set({
+        id: 'msg_big_path',
+        conversationId: CHAT_ID,
+        sender: 'alice',
+        isEncrypted: true,
+        text: 'ciphertext',
+        path: 'media/' + 'a'.repeat(600),
+      })
+    );
+    await assertFails(
+      asUser('alice').doc(`chats/${CHAT_ID}/messages/msg_big_thumb`).set({
+        id: 'msg_big_thumb',
+        conversationId: CHAT_ID,
+        sender: 'alice',
+        isEncrypted: true,
+        text: 'ciphertext',
+        thumb: 't'.repeat(40001),
+      })
+    );
+    await assertSucceeds(
+      asUser('alice').doc(`chats/${CHAT_ID}/messages/msg_ok`).set({
+        id: 'msg_ok',
+        conversationId: CHAT_ID,
+        sender: 'alice',
+        isEncrypted: true,
+        text: 'ciphertext',
+        path: `media/${CHAT_ID}/photo.enc`,
+        thumb: 't'.repeat(1024),
+      })
+    );
+  });
+
+  test('groups/messages rejects unknown fields and oversized optional fields', async () => {
+    await assertFails(
+      asUser('bob').doc(`groups/${GROUP_ID}/messages/gmsg_extra`).set({
+        id: 'gmsg_extra',
+        sender: 'bob',
+        isEncrypted: true,
+        aadV1: true,
+        text: 'ciphertext',
+        injectedAdminFlag: true,
+      })
+    );
+    await assertFails(
+      asUser('bob').doc(`groups/${GROUP_ID}/messages/gmsg_big_thumb`).set({
+        id: 'gmsg_big_thumb',
+        sender: 'bob',
+        isEncrypted: true,
+        aadV1: true,
+        text: 'ciphertext',
+        thumb: 'x'.repeat(40001),
+      })
+    );
+    await assertSucceeds(
+      asUser('bob').doc(`groups/${GROUP_ID}/messages/gmsg_ok`).set({
+        id: 'gmsg_ok',
+        sender: 'bob',
+        isEncrypted: true,
+        aadV1: true,
+        type: 'image',
+        mediaType: 'image',
+        text: 'sealed_envelope',
+        path: `media/${GROUP_ID}/pic.enc`,
+        thumb: 'thumb_b64',
+        status: 'sent',
+      })
+    );
+  });
+
+  test('groups/keys blocks removed member from reading stale key and enforces creator schema bounds', async () => {
+    await assertFails(
+      asUser('carol').doc(`groups/${GROUP_ID}/keys/carol`).get()
+    );
+    await assertFails(
+      asUser('alice').doc(`groups/${GROUP_ID}/keys/bob`).set({
+        encryptedKey: 'valid_key',
+        rogueField: 'nope',
+      })
+    );
+    await assertFails(
+      asUser('alice').doc(`groups/${GROUP_ID}/keys/bob`).set({
+        encryptedKey: 'k'.repeat(16385),
+      })
+    );
+    await assertFails(
+      asUser('alice').doc(`groups/${GROUP_ID}/keys/bob`).set({
+        encryptedKey: 'valid_key',
+        senderUid: 'bob',
+      })
+    );
+    await assertSucceeds(
+      asUser('alice').doc(`groups/${GROUP_ID}/keys/bob`).set({
+        encryptedKey: 'valid_rotated_key',
+        sigType: 3,
+        senderUid: 'alice',
+      })
+    );
+  });
+
+  test('calls ICE candidates enforce schema bounds and are append-only (no updates)', async () => {
+    await assertFails(
+      asUser('alice').doc(`calls/${CALL_ID}/callerCandidates/c_bad_field`).set({
+        candidate: 'candidate:1 1 UDP 2122260223 192.0.2.1 54400 typ host',
+        extraPayload: 'nope',
+      })
+    );
+    await assertFails(
+      asUser('alice').doc(`calls/${CALL_ID}/callerCandidates/c_oversized`).set({
+        candidate: 'c'.repeat(4097),
+      })
+    );
+    await assertSucceeds(
+      asUser('alice').doc(`calls/${CALL_ID}/callerCandidates/c_ok`).set({
+        candidate: 'candidate:1 1 UDP 2122260223 192.0.2.1 54400 typ host',
+        sdpMid: '0',
+        sdpMLineIndex: 0,
+      })
+    );
+    await assertFails(
+      asUser('alice').doc(`calls/${CALL_ID}/callerCandidates/c_ok`).update({
+        candidate: 'candidate:mutated',
+      })
+    );
+    await assertSucceeds(
+      asUser('bob').doc(`calls/${CALL_ID}/calleeCandidates/c_bob_ok`).set({
+        candidate: 'candidate:2 1 UDP 2122260223 192.0.2.2 54401 typ host',
+        sdpMid: 'audio',
+        sdpMLineIndex: 1,
+      })
+    );
+    await assertFails(
+      asUser('bob').doc(`calls/${CALL_ID}/calleeCandidates/c_bob_ok`).update({
+        candidate: 'candidate:mutated',
+      })
+    );
+  });
+});

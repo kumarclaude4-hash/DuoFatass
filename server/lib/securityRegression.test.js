@@ -167,3 +167,42 @@ test("non-admin UID-taking routes enforce validAdminUid and safe JSON object par
   assert.ok(mintRouteSource.includes("pure.parseJsonObject("), "mintTokenRoute must use parseJsonObject");
   assert.ok(mintRouteSource.includes("pure.validAdminUid("), "mintTokenRoute must validate userId with validAdminUid");
 });
+
+test("firestore.rules enforces schema bounds, membership on group keys, and append-only ICE candidates", () => {
+  const rules = fs.readFileSync(path.join(__dirname, "..", "..", "firestore.rules"), "utf8");
+
+  assert.ok(
+    rules.includes("request.resource.data.conversationId == chatId"),
+    "chats/messages create rule must bind optional conversationId to chatId"
+  );
+  assert.ok(
+    rules.includes("request.resource.data.thumb.size() <= 40000"),
+    "message create rules must cap thumb size"
+  );
+
+  const groupKeysStart = rules.indexOf("match /keys/{memberUid}");
+  assert.ok(groupKeysStart !== -1, "groups/keys rule block not found");
+  const groupKeysSlice = rules.slice(groupKeysStart, groupKeysStart + 1400);
+  assert.ok(
+    groupKeysSlice.includes("get(/databases/$(database)/documents/groups/$(groupId)).data.members"),
+    "groups/keys read rule must verify active group membership"
+  );
+  assert.ok(
+    groupKeysSlice.includes("request.resource.data.encryptedKey.size() <= 16384"),
+    "groups/keys write rule must cap encryptedKey size"
+  );
+
+  for (const subcol of ["match /callerCandidates/{candId}", "match /calleeCandidates/{candId}"]) {
+    const start = rules.indexOf(subcol);
+    assert.ok(start !== -1, `Missing ${subcol}`);
+    const slice = rules.slice(start, start + 2200);
+    assert.ok(
+      slice.includes("allow update: if false;"),
+      `${subcol} must be append-only (allow update: if false)`
+    );
+    assert.ok(
+      slice.includes("'candidate', 'sdpMid', 'sdpMLineIndex'"),
+      `${subcol} must allow-list candidate fields`
+    );
+  }
+});

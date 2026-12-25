@@ -191,7 +191,27 @@ service cloud.firestore {
                               && request.resource.data.text.size() < 100000))
                       && (!('expiresAt' in request.resource.data)
                           || (request.resource.data.expiresAt is number
-                              && request.resource.data.expiresAt >= 0));
+                              && request.resource.data.expiresAt >= 0))
+                      && (!('id' in request.resource.data)
+                          || request.resource.data.id == msgId)
+                      && (!('conversationId' in request.resource.data)
+                          || request.resource.data.conversationId == chatId)
+                      && (!('path' in request.resource.data)
+                          || request.resource.data.path == null
+                          || (request.resource.data.path is string
+                              && request.resource.data.path.size() <= 512))
+                      && (!('thumb' in request.resource.data)
+                          || request.resource.data.thumb == null
+                          || (request.resource.data.thumb is string
+                              && request.resource.data.thumb.size() <= 40000))
+                      && (!('caption' in request.resource.data)
+                          || request.resource.data.caption == null
+                          || (request.resource.data.caption is string
+                              && request.resource.data.caption.size() <= 4096))
+                      && (!('replyPreview' in request.resource.data)
+                          || request.resource.data.replyPreview == null
+                          || (request.resource.data.replyPreview is string
+                              && request.resource.data.replyPreview.size() <= 1024));
         // update: strictly allow-listed per role (sender vs. recipient).
         // Immutable after create: sender, isEncrypted, expiresAt, timestamp, type,
         // mediaKey, replyToId, replyPreview, etc. Recipients can NEVER alter
@@ -349,8 +369,33 @@ service cloud.firestore {
                          get(/databases/$(database)/documents/groups/$(groupId)).data.members
                       && request.resource.data.sender == request.auth.uid
                       && request.resource.data.isEncrypted == true
+                      && request.resource.data.keys().hasOnly([
+                           'id', 'sender', 'text', 'aadV1', 'isEncrypted',
+                           'type', 'mediaType', 'path', 'thumb', 'mediaKey',
+                           'mediaItems', 'caption', 'status', 'timestamp',
+                           'replyToId', 'replyPreview', 'durationMs',
+                           'amplitudes', 'chunked', 'forwarded'
+                         ])
                       && request.resource.data.text is string
                       && request.resource.data.text.size() < 100000
+                      && (!('id' in request.resource.data)
+                          || request.resource.data.id == msgId)
+                      && (!('path' in request.resource.data)
+                          || request.resource.data.path == null
+                          || (request.resource.data.path is string
+                              && request.resource.data.path.size() <= 512))
+                      && (!('thumb' in request.resource.data)
+                          || request.resource.data.thumb == null
+                          || (request.resource.data.thumb is string
+                              && request.resource.data.thumb.size() <= 40000))
+                      && (!('caption' in request.resource.data)
+                          || request.resource.data.caption == null
+                          || (request.resource.data.caption is string
+                              && request.resource.data.caption.size() <= 4096))
+                      && (!('replyPreview' in request.resource.data)
+                          || request.resource.data.replyPreview == null
+                          || (request.resource.data.replyPreview is string
+                              && request.resource.data.replyPreview.size() <= 1024))
                       // S07-L1: newly-created non-empty ciphertext must be bound
                       // to its (groupId, sender, messageId) via AES-GCM AAD.
                       // Empty text is intentionally retained for media/album
@@ -385,11 +430,27 @@ service cloud.firestore {
       match /keys/{memberUid} {
         allow read:  if request.auth != null
                      && accountNotLocked(request.auth.uid)
-                     && request.auth.uid == memberUid;
-        allow write: if request.auth != null
-                     && accountNotLocked(request.auth.uid)
-                     && request.auth.uid ==
-                        get(/databases/$(database)/documents/groups/$(groupId)).data.createdBy;
+                     && request.auth.uid == memberUid
+                     && request.auth.uid in
+                        get(/databases/$(database)/documents/groups/$(groupId)).data.members;
+        allow create, update: if request.auth != null
+                              && accountNotLocked(request.auth.uid)
+                              && request.auth.uid ==
+                                 get(/databases/$(database)/documents/groups/$(groupId)).data.createdBy
+                              && request.resource.data.keys().hasOnly([
+                                   'encryptedKey', 'sigType', 'senderUid', 'rotatedAt'
+                                 ])
+                              && request.resource.data.encryptedKey is string
+                              && request.resource.data.encryptedKey.size() > 0
+                              && request.resource.data.encryptedKey.size() <= 16384
+                              && (!('senderUid' in request.resource.data)
+                                  || request.resource.data.senderUid == request.auth.uid)
+                              && (!('sigType' in request.resource.data)
+                                  || request.resource.data.sigType is number);
+        allow delete: if request.auth != null
+                      && accountNotLocked(request.auth.uid)
+                      && request.auth.uid ==
+                         get(/databases/$(database)/documents/groups/$(groupId)).data.createdBy;
       }
     }
 
@@ -438,8 +499,8 @@ service cloud.firestore {
                     && (request.auth.uid == resource.data.callerId
                         || request.auth.uid == resource.data.calleeId);
 
-      // ICE candidates restricted to non-locked call participants only;
-      // only the owning side may create/update its own candidates (both may read/delete).
+      // ICE candidates are append-only and restricted to non-locked call participants:
+      // only the owning side may create its own schema-bounded candidates (both may read/delete).
       match /callerCandidates/{candId} {
         allow read, delete: if request.auth != null
                             && accountNotLocked(request.auth.uid)
@@ -447,10 +508,23 @@ service cloud.firestore {
                                   get(/databases/$(database)/documents/calls/$(callId)).data.callerId
                                 || request.auth.uid ==
                                   get(/databases/$(database)/documents/calls/$(callId)).data.calleeId);
-        allow create, update: if request.auth != null
-                              && accountNotLocked(request.auth.uid)
-                              && request.auth.uid ==
-                                   get(/databases/$(database)/documents/calls/$(callId)).data.callerId;
+        allow create: if request.auth != null
+                      && accountNotLocked(request.auth.uid)
+                      && request.auth.uid ==
+                           get(/databases/$(database)/documents/calls/$(callId)).data.callerId
+                      && request.resource.data.keys().hasOnly([
+                           'candidate', 'sdpMid', 'sdpMLineIndex'
+                         ])
+                      && request.resource.data.candidate is string
+                      && request.resource.data.candidate.size() > 0
+                      && request.resource.data.candidate.size() <= 4096
+                      && (!('sdpMid' in request.resource.data)
+                          || request.resource.data.sdpMid == null
+                          || (request.resource.data.sdpMid is string
+                              && request.resource.data.sdpMid.size() <= 128))
+                      && (!('sdpMLineIndex' in request.resource.data)
+                          || request.resource.data.sdpMLineIndex is number);
+        allow update: if false;
       }
       match /calleeCandidates/{candId} {
         allow read, delete: if request.auth != null
@@ -459,10 +533,23 @@ service cloud.firestore {
                                   get(/databases/$(database)/documents/calls/$(callId)).data.callerId
                                 || request.auth.uid ==
                                   get(/databases/$(database)/documents/calls/$(callId)).data.calleeId);
-        allow create, update: if request.auth != null
-                              && accountNotLocked(request.auth.uid)
-                              && request.auth.uid ==
-                                   get(/databases/$(database)/documents/calls/$(callId)).data.calleeId;
+        allow create: if request.auth != null
+                      && accountNotLocked(request.auth.uid)
+                      && request.auth.uid ==
+                           get(/databases/$(database)/documents/calls/$(callId)).data.calleeId
+                      && request.resource.data.keys().hasOnly([
+                           'candidate', 'sdpMid', 'sdpMLineIndex'
+                         ])
+                      && request.resource.data.candidate is string
+                      && request.resource.data.candidate.size() > 0
+                      && request.resource.data.candidate.size() <= 4096
+                      && (!('sdpMid' in request.resource.data)
+                          || request.resource.data.sdpMid == null
+                          || (request.resource.data.sdpMid is string
+                              && request.resource.data.sdpMid.size() <= 128))
+                      && (!('sdpMLineIndex' in request.resource.data)
+                          || request.resource.data.sdpMLineIndex is number);
+        allow update: if false;
       }
 
       // Ephemeral in-call chat messages (InCallChatActivity).
