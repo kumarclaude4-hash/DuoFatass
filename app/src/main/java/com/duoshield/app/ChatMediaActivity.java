@@ -2072,11 +2072,15 @@ public class ChatMediaActivity extends BaseActivity {
                             if (partnerIdKey != null) {
                                 byte[] envKey = com.duoshield.app.crypto.SealedSenderEnvelope.deriveEnvelopeKey(
                                         store.getIdentityKeyPair(), partnerIdKey, convo);
-                                com.duoshield.app.crypto.SealedSenderEnvelope.UnsealedPayload unsealed =
-                                        com.duoshield.app.crypto.SealedSenderEnvelope.unseal(envKey, convo, id, text);
-                                from    = unsealed.senderUid;
-                                text    = unsealed.innerCiphertextB64;
-                                sigType = unsealed.sigType;
+                                try {
+                                    com.duoshield.app.crypto.SealedSenderEnvelope.UnsealedPayload unsealed =
+                                            com.duoshield.app.crypto.SealedSenderEnvelope.unseal(envKey, convo, id, text);
+                                    from    = unsealed.senderUid;
+                                    text    = unsealed.innerCiphertextB64;
+                                    sigType = unsealed.sigType;
+                                } finally {
+                                    java.util.Arrays.fill(envKey, (byte) 0);
+                                }
                             }
                         } catch (Exception ex) {
                             Log.w(TAG, "SealedSender unseal failed for "
