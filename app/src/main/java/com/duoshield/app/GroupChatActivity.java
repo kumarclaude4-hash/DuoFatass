@@ -849,17 +849,134 @@ public class GroupChatActivity extends BaseActivity {
         groupMediaSendPreviewLauncher.launch(preview);
     }
 
+    /**
+     * Stages every selected group album item as AES-256-GCM ciphertext inside
+     * {@code cacheDir/pending_uploads/<msgId>_<i>.enc}, persists a durable
+     * {@link PendingMediaUpload} manifest ({@code isGroup = true}) inside SQLCipher,
+     * and hands upload + group-key sealing + Firestore commit to {@link MediaUploadWorker}.
+     */
     private void startGroupAlbumUpload(java.util.List<Uri> uris, String mediaType,
                                        String caption) {
-        synchronized (groupMultiUploadLock) {
-            pendingGroupItems.clear();
-            groupMultiCompleted.set(0);
-            pendingGroupTotal = uris.size();
-            pendingGroupAlbumCaption = caption == null || caption.trim().isEmpty()
-                    ? null : caption.trim();
-        }
-        runOnUiThread(() -> showGroupUploadPreview(uris.get(0), mediaType));
-        for (Uri uri : uris) uploadGroupMedia(uri, mediaType);
+        if (uris == null || uris.isEmpty() || isFinishing() || isDestroyed()) return;
+        final java.util.List<Uri> snapshotUris = new java.util.ArrayList<>(uris);
+        final String cleanCaption = (caption != null && !caption.trim().isEmpty())
+                ? caption.trim() : null;
+        runOnUiThread(() -> {
+            if (isFinishing() || isDestroyed()) return;
+            showGroupUploadPreview(snapshotUris.get(0), mediaType);
+            if (tvGroupUploadPct != null) tvGroupUploadPct.setText("Encrypting\u2026");
+        });
+
+        final String ext  = "video".equals(mediaType) ? ".mp4" : ".jpg";
+        final String mime = "video".equals(mediaType) ? "video/mp4" : "image/jpeg";
+        final String msgId = UUID.randomUUID().toString();
+        final long now = System.currentTimeMillis();
+        final android.content.Context appCtx = getApplicationContext();
+
+        if (executor.isShutdown()) return;
+        executor.execute(() -> {
+            java.util.List<com.duoshield.app.util.AlbumUploadManifest.Item> stagedItems =
+                    new java.util.ArrayList<>();
+            java.util.List<java.io.File> createdEncFiles = new java.util.ArrayList<>();
+            try {
+                java.io.File stagingDir = MediaUploadWorker.getStagingDir(appCtx);
+                int idx = 0;
+                for (Uri fileUri : snapshotUris) {
+                    long size = getGroupFileSize(fileUri);
+                    if (MediaLimits.isOversize(size)) {
+                        final String msg = MediaLimits.tooLargeMessage(size, "One item");
+                        runOnUiThread(() -> {
+                            if (!isFinishing() && !isDestroyed()) {
+                                Toast.makeText(GroupChatActivity.this, msg, Toast.LENGTH_LONG).show();
+                            }
+                        });
+                        continue;
+                    }
+                    String objectKey = "groups/" + groupId + "/" + UUID.randomUUID() + ext;
+                    java.io.File stagedEnc = new java.io.File(
+                            stagingDir, MediaUploadPolicy.pendingUploadFileName(msgId + "_" + idx));
+                    idx++;
+
+                    final String mediaKey;
+                    final String itemThumb;
+                    boolean useLargeVideoStream = "video".equals(mediaType)
+                            && size > LARGE_FILE_THRESHOLD;
+                    if (useLargeVideoStream) {
+                        mediaKey = B2StorageHelper.encryptUriToFile(
+                                getContentResolver(), fileUri, stagedEnc);
+                        itemThumb = InlineThumb.sealedFromVideoUri(
+                                GroupChatActivity.this, fileUri, mediaKey);
+                    } else {
+                        byte[] plain = readGroupUriBytes(fileUri);
+                        if (plain == null || plain.length == 0) continue;
+                        if ("image".equals(mediaType)) plain = compressGroupImage(plain);
+                        B2StorageHelper.EncryptedMedia enc = B2StorageHelper.encryptForUpload(plain);
+                        mediaKey = enc.keyBase64;
+                        itemThumb = "video".equals(mediaType)
+                                ? InlineThumb.sealedFromVideoUri(
+                                        GroupChatActivity.this, fileUri, mediaKey)
+                                : InlineThumb.sealedFromImageBytes(plain, mediaKey);
+                        try (java.io.FileOutputStream fos = new java.io.FileOutputStream(stagedEnc)) {
+                            fos.write(enc.data);
+                            fos.flush();
+                        }
+                    }
+                    createdEncFiles.add(stagedEnc);
+                    stagedItems.add(new com.duoshield.app.util.AlbumUploadManifest.Item(
+                            objectKey, stagedEnc.getAbsolutePath(), mediaType, mime,
+                            mediaKey, itemThumb, null));
+                }
+
+                if (stagedItems.isEmpty()) {
+                    runOnUiThread(() -> {
+                        if (!isFinishing() && !isDestroyed()) {
+                            hideGroupUploadPreview();
+                            Toast.makeText(GroupChatActivity.this,
+                                    "No items could be prepared for album upload.",
+                                    Toast.LENGTH_LONG).show();
+                        }
+                    });
+                    return;
+                }
+
+                Message optimistic = new Message(msgId, groupId, myUid, "", now, false, null, "album");
+                if (cleanCaption != null) optimistic.setCaption(cleanCaption);
+                optimistic.setStatus("pending");
+
+                PendingMediaUpload pending = new PendingMediaUpload(
+                        msgId, groupId, null, myUid,
+                        "album", mime, "", "", "", null,
+                        cleanCaption, false, 0L, now);
+                pending.isGroup = true;
+                pending.albumItemsJson = com.duoshield.app.util.AlbumUploadManifest.encode(stagedItems);
+
+                AppDatabase dbLocal = AppDatabase.getInstance(appCtx);
+                dbLocal.messageDao().insert(optimistic);
+                dbLocal.pendingMediaUploadDao().insert(pending);
+                MediaUploadWorker.enqueueNow(appCtx);
+
+                runOnUiThread(() -> {
+                    if (isFinishing() || isDestroyed()) return;
+                    if (knownIds.add(msgId)) {
+                        adapter.appendMessage(optimistic);
+                        scrollToBottom();
+                    }
+                });
+            } catch (Exception e) {
+                for (java.io.File f : createdEncFiles) {
+                    //noinspection ResultOfMethodCallIgnored
+                    f.delete();
+                }
+                Log.e(TAG, "Group album staging failed (" + com.duoshield.app.util.LogRedact.error(e) + ")");
+                runOnUiThread(() -> {
+                    if (!isFinishing() && !isDestroyed()) {
+                        hideGroupUploadPreview();
+                        Toast.makeText(GroupChatActivity.this,
+                                "Could not prepare group album for upload.", Toast.LENGTH_LONG).show();
+                    }
+                });
+            }
+        });
     }
 
     private void showGroupUploadPreview(Uri uri, String mediaType) {

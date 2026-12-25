@@ -121,6 +121,8 @@ public final class MessageOutboxWorker extends Worker {
                             }
                             if (item.durationMs > 0) doc.put("durationMs", item.durationMs);
                         }
+                    } else if ("album".equals(messageType)) {
+                        doc.put("mediaType", "album");
                     }
                     doc.put("status", "sent");
                     doc.put("expiresAt", item.expiresAt);

@@ -3260,19 +3260,134 @@ public class ChatMediaActivity extends BaseActivity {
             .show();
     }
 
-    /** Uploads each URI; once all complete fires a single album message. */
+    /**
+     * Stages every album item as an AES-256-GCM ciphertext file inside
+     * {@code cacheDir/pending_uploads/<msgId>_<i>.enc}, persists a durable
+     * {@link PendingMediaUpload} manifest inside SQLCipher, and hands upload +
+     * Signal sealing + Firestore delivery to {@link MediaUploadWorker}.
+     */
     private void startAlbumUpload(java.util.List<Uri> uris, String mediaType, String caption) {
-        synchronized (multiUploadLock) {
-            pendingMultiItems.clear();
-            pendingMultiCompleted.set(0);
-            pendingMultiTotal   = uris.size();
-            pendingMultiCaption = caption;
-        }
-        // Show thumbnail of the first item while uploading
-        runOnUiThread(() -> showUploadProgress(uris.get(0), mediaType));
-        for (Uri uri : uris) {
-            uploadAlbumItemWithRetry(uri, mediaType, 0);
-        }
+        if (uris == null || uris.isEmpty() || isFinishing() || isDestroyed()) return;
+        final java.util.List<Uri> snapshotUris = new java.util.ArrayList<>(uris);
+        final String cleanCaption = (caption != null && !caption.trim().isEmpty())
+                ? caption.trim() : null;
+        runOnUiThread(() -> {
+            if (isFinishing() || isDestroyed()) return;
+            showUploadProgress(snapshotUris.get(0), mediaType);
+            if (tvUploadPct != null) tvUploadPct.setText("Encrypting\u2026");
+        });
+
+        final String ext  = "video".equals(mediaType) ? ".mp4" : ".jpg";
+        final String mime = "video".equals(mediaType) ? "video/mp4" : "image/jpeg";
+        final String msgId = UUID.randomUUID().toString();
+        final long now = System.currentTimeMillis();
+        final long exp = getDisappearMs() > 0 ? now + getDisappearMs() : 0L;
+        final android.content.Context appCtx = getApplicationContext();
+
+        if (executor.isShutdown()) return;
+        executor.execute(() -> {
+            java.util.List<com.duoshield.app.util.AlbumUploadManifest.Item> stagedItems =
+                    new java.util.ArrayList<>();
+            java.util.List<java.io.File> createdEncFiles = new java.util.ArrayList<>();
+            try {
+                java.io.File stagingDir = MediaUploadWorker.getStagingDir(appCtx);
+                int idx = 0;
+                for (Uri fileUri : snapshotUris) {
+                    String reject = MediaLimits.checkOversize(ChatMediaActivity.this, fileUri, "One item");
+                    if (reject != null) {
+                        final String msg = reject;
+                        runOnUiThread(() -> {
+                            if (!isFinishing() && !isDestroyed()) {
+                                Toast.makeText(ChatMediaActivity.this, msg, Toast.LENGTH_LONG).show();
+                            }
+                        });
+                        continue;
+                    }
+                    String objectKey = "media/" + conversationId + "/" + UUID.randomUUID() + ext;
+                    java.io.File stagedEnc = new java.io.File(
+                            stagingDir, MediaUploadPolicy.pendingUploadFileName(msgId + "_" + idx));
+                    idx++;
+
+                    final String mediaKey;
+                    final String itemThumb;
+                    boolean useLargeVideoStream = "video".equals(mediaType)
+                            && getFileSize(fileUri) > LARGE_FILE_THRESHOLD;
+                    if (useLargeVideoStream) {
+                        mediaKey = B2StorageHelper.encryptUriToFile(
+                                getContentResolver(), fileUri, stagedEnc);
+                        itemThumb = InlineThumb.sealedFromVideoUri(
+                                ChatMediaActivity.this, fileUri, mediaKey);
+                    } else {
+                        byte[] plain = readUriBytes(fileUri);
+                        if (plain == null || plain.length == 0) continue;
+                        if ("image".equals(mediaType)) plain = compressImage(plain);
+                        B2StorageHelper.EncryptedMedia enc = B2StorageHelper.encryptForUpload(plain);
+                        mediaKey = enc.keyBase64;
+                        itemThumb = "video".equals(mediaType)
+                                ? InlineThumb.sealedFromVideoUri(
+                                        ChatMediaActivity.this, fileUri, mediaKey)
+                                : InlineThumb.sealedFromImageBytes(plain, mediaKey);
+                        try (java.io.FileOutputStream fos = new java.io.FileOutputStream(stagedEnc)) {
+                            fos.write(enc.data);
+                            fos.flush();
+                        }
+                    }
+                    createdEncFiles.add(stagedEnc);
+                    stagedItems.add(new com.duoshield.app.util.AlbumUploadManifest.Item(
+                            objectKey, stagedEnc.getAbsolutePath(), mediaType, mime,
+                            mediaKey, itemThumb, null));
+                }
+
+                if (stagedItems.isEmpty()) {
+                    runOnUiThread(() -> {
+                        if (!isFinishing() && !isDestroyed()) {
+                            hideUploadContainer();
+                            Toast.makeText(ChatMediaActivity.this,
+                                    "No items could be prepared for album upload.",
+                                    Toast.LENGTH_LONG).show();
+                        }
+                    });
+                    return;
+                }
+
+                Message optimistic = new Message(msgId, conversationId, myUid, "", now, false, null, "album");
+                optimistic.setExpiresAt(exp);
+                if (cleanCaption != null) optimistic.setCaption(cleanCaption);
+                optimistic.setStatus("pending");
+
+                PendingMediaUpload pending = new PendingMediaUpload(
+                        msgId, conversationId, partnerUid, myUid,
+                        "album", mime, "", "", "", null,
+                        cleanCaption, false, exp, now);
+                pending.albumItemsJson = com.duoshield.app.util.AlbumUploadManifest.encode(stagedItems);
+
+                AppDatabase dbLocal = AppDatabase.getInstance(appCtx);
+                dbLocal.messageDao().insert(optimistic);
+                dbLocal.pendingMediaUploadDao().insert(pending);
+                MediaUploadWorker.enqueueNow(appCtx);
+
+                runOnUiThread(() -> {
+                    if (isFinishing() || isDestroyed()) return;
+                    if (knownIds.add(msgId)) {
+                        adapter.appendMessage(optimistic);
+                        recyclerView.scrollToPosition(adapter.getItemCount() - 1);
+                    }
+                });
+            } catch (Exception e) {
+                for (java.io.File f : createdEncFiles) {
+                    //noinspection ResultOfMethodCallIgnored
+                    f.delete();
+                }
+                Log.e(TAG, "Album staging failed (" + com.duoshield.app.util.LogRedact.error(e) + ")");
+                runOnUiThread(() -> {
+                    if (!isFinishing() && !isDestroyed()) {
+                        hideUploadContainer();
+                        Toast.makeText(ChatMediaActivity.this,
+                                "Could not prepare album for upload.", Toast.LENGTH_LONG).show();
+                    }
+                });
+            }
+        });
     }
 
     private void uploadAlbumItemWithRetry(Uri fileUri, String mediaType, int retryCount) {
@@ -4230,8 +4345,32 @@ public class ChatMediaActivity extends BaseActivity {
             return;
         }
         if ("album".equals(msg.getMediaType())) {
-            Toast.makeText(this, "Please re-select the media to retry this album.",
-                    Toast.LENGTH_LONG).show();
+            final String retryId = msg.getId();
+            final android.content.Context appCtx = getApplicationContext();
+            if (!executor.isShutdown()) {
+                executor.execute(() -> {
+                    AppDatabase dbLocal = AppDatabase.getInstance(appCtx);
+                    PendingMediaUpload queued = dbLocal.pendingMediaUploadDao().getById(retryId);
+                    if (queued != null) {
+                        dbLocal.pendingMediaUploadDao().resetForRetry(retryId, System.currentTimeMillis());
+                        dbLocal.messageDao().updateStatus(retryId, "pending");
+                        MediaUploadWorker.enqueueNow(appCtx);
+                        runOnUiThread(() -> {
+                            if (!isFinishing() && !isDestroyed()) {
+                                adapter.updateMessage(retryId, m -> m.setStatus("pending"));
+                            }
+                        });
+                    } else {
+                        runOnUiThread(() -> {
+                            if (!isFinishing() && !isDestroyed()) {
+                                Toast.makeText(ChatMediaActivity.this,
+                                        "Please re-select the media to retry this album.",
+                                        Toast.LENGTH_LONG).show();
+                            }
+                        });
+                    }
+                });
+            }
             return;
         }
         if ("voice".equals(msg.getMediaType())) {
