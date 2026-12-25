@@ -626,5 +626,16 @@ public class SecurityFindingWiringTest {
         String mb = readProjectFile("app/src/main/java/com/duoshield/app/util/MessageBuilder.java");
         assertTrue("MessageBuilder must enforce SafetyNumberSendPolicy as defense in depth",
                 mb.contains("SafetyNumberSendPolicy.evaluateBackgroundSend("));
+        String styler = readProjectFile("app/src/main/java/com/duoshield/app/notifications/NotificationStyler.java");
+        assertTrue("NotificationStyler must suppress inline reply action when App Lock or safety-number alert is active",
+                styler.contains("SafetyNumberSendPolicy.evaluateBackgroundSend(")
+                        && styler.contains("if (allowInlineReply)"));
+        String chat = readProjectFile("app/src/main/java/com/duoshield/app/ChatMediaActivity.java");
+        String contact = readProjectFile("app/src/main/java/com/duoshield/app/ui/ContactDetailActivity.java");
+        String history = readProjectFile("app/src/main/java/com/duoshield/app/call/CallHistoryActivity.java");
+        assertTrue("All outgoing call entry points must enforce SafetyNumberCallGuard",
+                chat.contains("SafetyNumberCallGuard.guardOutgoingCall(")
+                        && contact.contains("SafetyNumberCallGuard.guardOutgoingCall(")
+                        && history.contains("SafetyNumberCallGuard.guardOutgoingCall("));
     }
 }

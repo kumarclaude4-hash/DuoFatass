@@ -129,6 +129,11 @@ public class CallHistoryActivity extends BaseActivity {
     private void launchCallBack(CallRecord record, boolean video) {
         String myUid = FirebaseAuth.getInstance().getUid();
         if (myUid == null || myUid.isEmpty()) return;
+        com.duoshield.app.security.SafetyNumberCallGuard.guardOutgoingCall(
+                this, record.partnerId, () -> launchCallBackNow(record, video, myUid));
+    }
+
+    private void launchCallBackNow(CallRecord record, boolean video, String myUid) {
         String chatId = ContactManager.buildChatId(myUid, record.partnerId);
         Intent intent = new Intent(this, CallActivity.class);
         // CallActivity lives in its own task (see AndroidManifest taskAffinity).
