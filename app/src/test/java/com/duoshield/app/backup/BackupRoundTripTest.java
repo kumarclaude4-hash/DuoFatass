@@ -650,4 +650,25 @@ public class BackupRoundTripTest {
         assertEquals("b2:alb1.enc",   entries.get(1).path);
         assertEquals("b2:alb2.enc",   entries.get(2).path);
     }
+
+    // ── ContactBackupHelper encrypted payload & UID-bound AAD ────────────────
+
+    @Test
+    public void contactBackup_encryptDecrypt_roundTripsAndBindsOwnerUid() throws Exception {
+        byte[] key = testKey();
+        String payload = "[{\"uid\":\"p1\",\"displayName\":\"Alice\",\"conversationId\":\"c1\"}]";
+        String blob = com.duoshield.app.util.ContactBackupHelper.encryptContactsPayload(
+                key, "owner-uid-1", payload);
+        assertNotEquals("contact backup must be encrypted, not plaintext", payload, blob);
+        assertEquals(payload,
+                com.duoshield.app.util.ContactBackupHelper.decryptContactsPayload(
+                        key, "owner-uid-1", blob));
+        try {
+            com.duoshield.app.util.ContactBackupHelper.decryptContactsPayload(
+                    key, "other-uid-2", blob);
+            fail("Decrypting contact backup under a different ownerUid must fail AAD check");
+        } catch (Exception expected) {
+            // pass — AEAD authentication failure
+        }
+    }
 }

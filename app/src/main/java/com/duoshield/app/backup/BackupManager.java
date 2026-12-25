@@ -95,10 +95,19 @@ public final class BackupManager {
         if (key == null) return;
 
         FirebaseUser user = FirebaseAuth.getInstance().getCurrentUser();
-        if (user == null) return;
+        if (user == null) {
+            java.util.Arrays.fill(key, (byte) 0);
+            return;
+        }
         String uid = user.getUid();
 
-        executor.execute(() -> backupWithRetry(ctx, msg, uid, key, 0));
+        executor.execute(() -> {
+            try {
+                backupWithRetry(ctx, msg, uid, key, 0);
+            } finally {
+                java.util.Arrays.fill(key, (byte) 0);
+            }
+        });
     }
 
     private static void backupWithRetry(Context ctx, Message msg, String uid,
@@ -341,6 +350,7 @@ public final class BackupManager {
         }
         FirebaseUser user = FirebaseAuth.getInstance().getCurrentUser();
         if (user == null) {
+            java.util.Arrays.fill(key, (byte) 0);
             if (callback != null) callback.onComplete(new SyncResult(0, 0, 0));
             return;
         }
@@ -472,6 +482,8 @@ public final class BackupManager {
             } catch (Exception e) {
                 Log.e(TAG, "syncAll: unexpected error" + " (" + com.duoshield.app.util.LogRedact.error(e) + ")");
                 logEvent(uid, "backup_failed", written, com.duoshield.app.util.LogRedact.error(e));
+            } finally {
+                java.util.Arrays.fill(key, (byte) 0);
             }
             final SyncResult result = new SyncResult(written, failed, total);
             if (callback != null) callback.onComplete(result);
@@ -505,6 +517,7 @@ public final class BackupManager {
         }
         FirebaseUser user = FirebaseAuth.getInstance().getCurrentUser();
         if (user == null) {
+            java.util.Arrays.fill(key, (byte) 0);
             if (callback != null) callback.onComplete(new SyncResult(0, 0, 0));
             return;
         }
@@ -635,6 +648,8 @@ public final class BackupManager {
             } catch (Exception e) {
                 Log.e(TAG, "syncIncremental: unexpected error" + " (" + com.duoshield.app.util.LogRedact.error(e) + ")");
                 logEvent(uid, "backup_failed", written, com.duoshield.app.util.LogRedact.error(e));
+            } finally {
+                java.util.Arrays.fill(key, (byte) 0);
             }
             final SyncResult result = new SyncResult(written, failed, total);
             if (callback != null) callback.onComplete(result);
@@ -668,6 +683,7 @@ public final class BackupManager {
 
         FirebaseUser user = FirebaseAuth.getInstance().getCurrentUser();
         if (user == null) {
+            java.util.Arrays.fill(key, (byte) 0);
             Log.d(TAG, "syncIncrementalSync: no signed-in user — skipping panic sync");
             return;
         }
@@ -799,6 +815,8 @@ public final class BackupManager {
 
         } catch (Exception e) {
             Log.e(TAG, "syncIncrementalSync: unexpected error (non-fatal)" + " (" + com.duoshield.app.util.LogRedact.error(e) + ")");
+        } finally {
+            java.util.Arrays.fill(key, (byte) 0);
         }
     }
 
@@ -847,7 +865,10 @@ public final class BackupManager {
         byte[] key = BackupCryptoHelper.getStoredKey(ctx);
         if (key == null) return;
         FirebaseUser user = FirebaseAuth.getInstance().getCurrentUser();
-        if (user == null) return;
+        if (user == null) {
+            java.util.Arrays.fill(key, (byte) 0);
+            return;
+        }
         String uid = user.getUid();
         executor.execute(() -> {
             try {
@@ -872,6 +893,8 @@ public final class BackupManager {
                 Log.d(TAG, "backupContacts: backed up " + contacts.size() + " contacts");
             } catch (Exception e) {
                 Log.e(TAG, "backupContacts: error" + " (" + com.duoshield.app.util.LogRedact.error(e) + ")");
+            } finally {
+                java.util.Arrays.fill(key, (byte) 0);
             }
         });
     }
@@ -963,6 +986,8 @@ public final class BackupManager {
         } catch (Exception e) {
             Log.e(TAG, "restoreContactsSync: unexpected error" + " (" + com.duoshield.app.util.LogRedact.error(e) + ")");
             return -1;
+        } finally {
+            if (key != null) java.util.Arrays.fill(key, (byte) 0);
         }
         return count;
     }

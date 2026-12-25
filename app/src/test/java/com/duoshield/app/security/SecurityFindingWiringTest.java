@@ -651,5 +651,10 @@ public class SecurityFindingWiringTest {
                 inCallChat.contains("R.id.tvInCallSafetyWarning")
                         && inCallChat.contains("SafetyNumberSendPolicy.evaluateBadge(")
                         && inCallChat.contains("SafetyNumberSendPolicy.evaluate("));
+        String contactBak = readProjectFile("app/src/main/java/com/duoshield/app/util/ContactBackupHelper.java");
+        assertTrue("ContactBackupHelper must encrypt local contact backups and never write plaintext KEY_DATA",
+                contactBak.contains("encryptContactsPayload(")
+                        && contactBak.contains(".putString(KEY_DATA_ENC, enc)")
+                        && !contactBak.contains(".putString(KEY_DATA,"));
     }
 }
