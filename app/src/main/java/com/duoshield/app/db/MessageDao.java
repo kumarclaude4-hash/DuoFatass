@@ -53,7 +53,7 @@ public interface MessageDao {
     @Query("UPDATE messages SET status = :status WHERE id = :messageId")
     void updateStatus(String messageId, String status);
 
-    @Query("UPDATE messages SET mediaItems = :mediaItems, status = :status WHERE id = :messageId")
+    @Query("UPDATE messages SET media_items = :mediaItems, status = :status WHERE id = :messageId")
     void updateMediaItemsAndStatus(String messageId, String mediaItems, String status);
 
     // Used by EditMessageHelper to keep the local Room row in sync after the
