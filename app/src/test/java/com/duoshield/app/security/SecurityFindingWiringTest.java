@@ -606,5 +606,10 @@ public class SecurityFindingWiringTest {
         assertTrue("GroupChatActivity must gate incoming prefetch via MediaPrefetchPolicy",
                 grp.contains("MediaPrefetchPolicy.shouldPrefetch(")
                         && grp.contains("B2StorageHelper.prefetchMediaIfEligible("));
+        assertTrue("Legacy foreground upload paths must remain purged from chat activities",
+                !chat.contains("uploadAlbumItemWithRetry(")
+                        && !chat.contains("sendAlbumMessage(")
+                        && !grp.contains("uploadGroupMediaWithRetry(")
+                        && !grp.contains("sendGroupAlbumMessage("));
     }
 }
