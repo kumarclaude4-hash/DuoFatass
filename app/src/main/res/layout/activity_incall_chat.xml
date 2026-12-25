@@ -88,6 +88,26 @@
             android:textSize="12sp" />
     </LinearLayout>
 
+    <!-- ── Live Signal safety-number warning banner ── -->
+    <TextView
+        android:id="@+id/tvInCallSafetyWarning"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginStart="16dp"
+        android:layout_marginEnd="16dp"
+        android:layout_marginBottom="8dp"
+        android:paddingStart="12dp"
+        android:paddingEnd="12dp"
+        android:paddingTop="8dp"
+        android:paddingBottom="8dp"
+        android:background="@drawable/bg_safety_badge"
+        android:gravity="center"
+        android:textSize="12sp"
+        android:textStyle="bold"
+        android:clickable="true"
+        android:focusable="true"
+        android:visibility="gone" />
+
     <!-- ── Message list + empty state ── -->
     <FrameLayout
         android:layout_width="match_parent"

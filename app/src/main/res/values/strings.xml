@@ -316,4 +316,6 @@
     <string name="safety_badge_qr_mismatch_desc">Safety number mismatch for %1$s — verify before sending</string>
     <string name="incoming_call_safety_key_changed">Caller\u2019s safety number changed</string>
     <string name="incoming_call_safety_qr_mismatch">Safety number mismatch — verify caller</string>
+    <string name="call_safety_key_changed">Safety number changed — tap to verify</string>
+    <string name="call_safety_qr_mismatch">Safety number mismatch — tap to verify</string>
 </resources>

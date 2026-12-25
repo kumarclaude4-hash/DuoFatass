@@ -121,6 +121,9 @@ public class CallActivity extends AppCompatActivity implements CallSession.UiHoo
     private View                voiceOnlyBg;
     private TextView            tvCallPartnerName;
     private TextView            tvCallStatus;
+    private TextView            tvCallSafetyWarning;
+    private final android.content.SharedPreferences.OnSharedPreferenceChangeListener
+            safetyNumberPrefListener = this::onSafetyNumberPrefChanged;
     private TextView            tvCallDuration;
     private TextView            tvCallStatusOverlay;
     private TextView            tvCallAvatarInitial;
@@ -553,12 +556,59 @@ public class CallActivity extends AppCompatActivity implements CallSession.UiHoo
             pendingBannerPreview = null;
             showNewMessageBanner(preview);
         }
+        refreshSafetyNumberWarning();
+        getSharedPreferences("duoshield_prefs", MODE_PRIVATE)
+                .registerOnSharedPreferenceChangeListener(safetyNumberPrefListener);
     }
 
     @Override
     protected void onPause() {
         super.onPause();
         isActivityVisible = false;
+        getSharedPreferences("duoshield_prefs", MODE_PRIVATE)
+                .unregisterOnSharedPreferenceChangeListener(safetyNumberPrefListener);
+    }
+
+    private void onSafetyNumberPrefChanged(android.content.SharedPreferences prefs, String key) {
+        if (partnerId == null || partnerId.isEmpty()) return;
+        if (!com.duoshield.app.util.VerificationStore.isSafetyNumberKey(key, partnerId)) return;
+        runOnUiThread(() -> {
+            if (!isFinishing() && !isDestroyed()) {
+                refreshSafetyNumberWarning();
+            }
+        });
+    }
+
+    private void refreshSafetyNumberWarning() {
+        if (tvCallSafetyWarning == null) return;
+        if (partnerId == null || partnerId.isEmpty()) {
+            tvCallSafetyWarning.setVisibility(View.GONE);
+            return;
+        }
+        com.duoshield.app.security.SafetyNumberSendPolicy.BadgeState trustState =
+                com.duoshield.app.security.SafetyNumberSendPolicy.evaluateBadge(
+                        false,
+                        com.duoshield.app.util.VerificationStore.isMismatch(this, partnerId),
+                        com.duoshield.app.util.VerificationStore.isSafetyNumberChanged(this, partnerId));
+        if (trustState == com.duoshield.app.security.SafetyNumberSendPolicy.BadgeState.QR_MISMATCH) {
+            tvCallSafetyWarning.setVisibility(View.VISIBLE);
+            tvCallSafetyWarning.setText(R.string.call_safety_qr_mismatch);
+            tvCallSafetyWarning.setTextColor(android.graphics.Color.WHITE);
+            if (tvCallSafetyWarning.getBackground() != null) {
+                tvCallSafetyWarning.getBackground().mutate().setTint(
+                        ContextCompat.getColor(this, R.color.ds_danger));
+            }
+        } else if (trustState == com.duoshield.app.security.SafetyNumberSendPolicy.BadgeState.KEY_CHANGED) {
+            tvCallSafetyWarning.setVisibility(View.VISIBLE);
+            tvCallSafetyWarning.setText(R.string.call_safety_key_changed);
+            tvCallSafetyWarning.setTextColor(0xFF1A1200);
+            if (tvCallSafetyWarning.getBackground() != null) {
+                tvCallSafetyWarning.getBackground().mutate().setTint(
+                        ContextCompat.getColor(this, R.color.ds_warning));
+            }
+        } else {
+            tvCallSafetyWarning.setVisibility(View.GONE);
+        }
     }
 
     /**
@@ -1092,6 +1142,17 @@ public class CallActivity extends AppCompatActivity implements CallSession.UiHoo
         voiceOnlyBg         = findViewById(R.id.voiceOnlyBg);
         tvCallPartnerName   = findViewById(R.id.tvCallPartnerName);
         tvCallStatus        = findViewById(R.id.tvCallStatus);
+        tvCallSafetyWarning = findViewById(R.id.tvCallSafetyWarning);
+        if (tvCallSafetyWarning != null) {
+            tvCallSafetyWarning.setOnClickListener(v -> {
+                if (partnerId == null || partnerId.isEmpty()) return;
+                suppressAutoPip = true;
+                updatePipParams();
+                startActivity(new Intent(this, com.duoshield.app.KeyFingerprintActivity.class)
+                        .putExtra("partner_uid", partnerId)
+                        .putExtra("clear_safety_num_on_match", true));
+            });
+        }
         tvCallDuration      = findViewById(R.id.tvCallDuration);
         tvCallStatusOverlay = findViewById(R.id.tvCallStatusOverlay);
         tvCallAvatarInitial = findViewById(R.id.tvCallAvatarInitial);
