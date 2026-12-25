@@ -718,3 +718,15 @@ test('normalizeIpForRateLimit canonicalizes IPv6 uppercase and leading zeros in 
   assert.equal(a, '2001:db8:1:2');
   assert.equal(a, b);
 });
+
+test("parseJsonObject accepts plain JSON objects and rejects malformed or non-object payloads", () => {
+  const ok = pure.parseJsonObject('{"uid":"alice","count":2}');
+  assert.equal(ok.ok, true);
+  assert.deepEqual(ok.value, { uid: "alice", count: 2 });
+
+  for (const bad of ["", "{malformed", "null", "[]", '"hello"', "42", "true", undefined, null]) {
+    const res = pure.parseJsonObject(bad);
+    assert.equal(res.ok, false, `expected rejection for ${JSON.stringify(bad)}`);
+    assert.equal(res.value, null);
+  }
+});

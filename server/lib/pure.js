@@ -438,8 +438,28 @@ function decideRotationAcknowledgement(lockExists, lockData) {
   return { acknowledged: true, reason: undefined, relocked: false, shouldClearFlag: true };
 }
 
+/**
+ * Parses a JSON request body and requires the top-level value to be a plain
+ * JSON object (non-null, non-array). Returns `{ ok: true, value }` or
+ * `{ ok: false, value: null }` so malformed JSON, empty bodies, arrays, and
+ * primitives cleanly map to HTTP 400 instead of throwing a 500 on destructuring.
+ */
+function parseJsonObject(rawBody) {
+  if (typeof rawBody !== "string") return { ok: false, value: null };
+  try {
+    const parsed = JSON.parse(rawBody);
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+      return { ok: false, value: null };
+    }
+    return { ok: true, value: parsed };
+  } catch {
+    return { ok: false, value: null };
+  }
+}
+
 module.exports = {
   notificationBody,
+  parseJsonObject,
   safeTokenEqual,
   timingSafeEqualHex,
   validAdminUid,

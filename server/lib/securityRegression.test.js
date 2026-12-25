@@ -132,3 +132,38 @@ test("server/index.js initializes adminSecret before MEDIA_TOKEN_SECRET and guar
   const rules = fs.readFileSync(path.join(__dirname, "..", "..", "firestore.rules"), "utf8");
   assert.ok(rules.includes("match /{document=**}"), "firestore.rules must include explicit catch-all deny");
 });
+
+test("/sealed-relay binds media paths to the target conversation and sets Cache-Control: no-store", () => {
+  const relayStart = SERVER_SOURCE.indexOf('req.url === "/sealed-relay"');
+  assert.ok(relayStart !== -1);
+  const relaySlice = SERVER_SOURCE.slice(relayStart, relayStart + 4500);
+  assert.ok(
+    relaySlice.includes("isMediaPathForConversation("),
+    "/sealed-relay must verify media path scope matches conversationId"
+  );
+  assert.ok(
+    relaySlice.includes('"Cache-Control": "no-store"'),
+    "/sealed-relay must set Cache-Control: no-store on responses"
+  );
+});
+
+test("non-admin UID-taking routes enforce validAdminUid and safe JSON object parsing", () => {
+  const routes = [
+    'req.url === "/mintChallenge"',
+    'req.url === "/migrateUid"',
+    'req.url === "/acknowledgeRotation"',
+    'req.url === "/createChat"',
+    'req.url === "/signal/claimPreKey"',
+  ];
+  for (const route of routes) {
+    const start = SERVER_SOURCE.indexOf(route);
+    assert.ok(start !== -1, `Route not found: ${route}`);
+    const slice = SERVER_SOURCE.slice(start, start + 2600);
+    assert.ok(slice.includes("pure.parseJsonObject("), `Expected parseJsonObject in ${route}`);
+    assert.ok(slice.includes("validAdminUid("), `Expected validAdminUid in ${route}`);
+  }
+
+  const mintRouteSource = fs.readFileSync(path.join(__dirname, "mintTokenRoute.js"), "utf8");
+  assert.ok(mintRouteSource.includes("pure.parseJsonObject("), "mintTokenRoute must use parseJsonObject");
+  assert.ok(mintRouteSource.includes("pure.validAdminUid("), "mintTokenRoute must validate userId with validAdminUid");
+});

@@ -1,5 +1,7 @@
 "use strict";
 
+const pure = require("./pure");
+
 /**
  * Seed-identity proof-of-possession and Firebase custom-token issuance route.
  *
@@ -94,9 +96,14 @@ function createMintTokenRouteHandler(dependencies) {
         return;
       }
 
-      const { userId, identityPubKeyHex, nonce, signatureHex, inviteToken } =
-        JSON.parse(body);
-      if (!userId || typeof userId !== "string" || userId.length > 128 ||
+      const parsedBody = pure.parseJsonObject(body);
+      if (!parsedBody.ok) {
+        res.writeHead(400, { "Content-Type": "text/plain" });
+        res.end("Malformed JSON body");
+        return;
+      }
+      const { userId, identityPubKeyHex, nonce, signatureHex, inviteToken } = parsedBody.value;
+      if (!pure.validAdminUid(userId) ||
           !identityPubKeyHex || typeof identityPubKeyHex !== "string" || identityPubKeyHex.length > 256) {
         res.writeHead(400, { "Content-Type": "text/plain" });
         res.end("Missing or invalid userId / identityPubKeyHex");
