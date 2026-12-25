@@ -637,5 +637,9 @@ public class SecurityFindingWiringTest {
                 chat.contains("SafetyNumberCallGuard.guardOutgoingCall(")
                         && contact.contains("SafetyNumberCallGuard.guardOutgoingCall(")
                         && history.contains("SafetyNumberCallGuard.guardOutgoingCall("));
+        String incoming = readProjectFile("app/src/main/java/com/duoshield/app/call/IncomingCallActivity.java");
+        assertTrue("IncomingCallActivity must surface safety-number warning banner on key change or QR mismatch",
+                incoming.contains("R.id.tvIncomingSafetyWarning")
+                        && incoming.contains("SafetyNumberSendPolicy.evaluateBadge("));
     }
 }
