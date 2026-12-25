@@ -285,6 +285,15 @@ public class NotificationStyler {
             // Per-conversation notification ID prevents messages from overwriting each other.
             int notifId = (convId != null && !convId.isEmpty()) ? convId.hashCode() : 1001;
 
+            // Suppress notification-shade inline reply up front when App Lock is enabled
+            // or when the partner has an unresolved safety-number change/mismatch.
+            boolean allowInlineReply =
+                    com.duoshield.app.security.SafetyNumberSendPolicy.evaluateBackgroundSend(
+                            (com.duoshield.app.util.PinManager.hasPinSet(ctx) || com.duoshield.app.util.AppLockManager.shouldLock(ctx)),
+                            com.duoshield.app.util.VerificationStore.isMismatch(ctx, partnerUid),
+                            com.duoshield.app.util.VerificationStore.isSafetyNumberChanged(ctx, partnerUid))
+                    == com.duoshield.app.security.SafetyNumberSendPolicy.BackgroundSendDecision.ALLOW;
+
             NotificationCompat.Builder builder = new NotificationCompat.Builder(ctx, CH_MESSAGES)
                 .setSmallIcon(R.drawable.ic_secure)
                 .setContentTitle("DuoShield")
@@ -295,8 +304,10 @@ public class NotificationStyler {
                 .setContentIntent(openPi)
                 .setDeleteIntent(deletePi)
                 .addAction(R.drawable.ic_tick_double_blue, "Mark Read", markReadPi)
-                .addAction(replyAction)
                 .setNumber(badgeCount);
+            if (allowInlineReply) {
+                builder.addAction(replyAction);
+            }
 
             NotificationManagerCompat.from(ctx).notify(notifId, builder.build());
         } catch (Exception ignored) {}

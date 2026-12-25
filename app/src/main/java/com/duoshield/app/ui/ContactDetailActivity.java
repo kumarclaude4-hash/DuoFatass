@@ -271,6 +271,11 @@ public class ContactDetailActivity extends BaseActivity {
             Toast.makeText(this, "Cannot start call — no contact ID", Toast.LENGTH_SHORT).show();
             return;
         }
+        com.duoshield.app.security.SafetyNumberCallGuard.guardOutgoingCall(
+                this, pendingPartnerUid, () -> launchCallNow(isVideo));
+    }
+
+    private void launchCallNow(boolean isVideo) {
         String myUid = com.google.firebase.auth.FirebaseAuth.getInstance().getUid();
         Intent i = new Intent(this, com.duoshield.app.call.CallActivity.class);
         // CallActivity lives in its own task (see AndroidManifest taskAffinity).

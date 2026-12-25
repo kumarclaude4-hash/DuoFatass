@@ -974,6 +974,11 @@ public class ChatMediaActivity extends BaseActivity {
             Toast.makeText(this, "Cannot start call — missing contact info", Toast.LENGTH_SHORT).show();
             return;
         }
+        com.duoshield.app.security.SafetyNumberCallGuard.guardOutgoingCall(
+                this, partnerUid, () -> launchCallActivityNow(isVideo));
+    }
+
+    private void launchCallActivityNow(boolean isVideo) {
         Intent intent = new Intent(this, com.duoshield.app.call.CallActivity.class);
         // CallActivity lives in its own task (see AndroidManifest taskAffinity).
         intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
