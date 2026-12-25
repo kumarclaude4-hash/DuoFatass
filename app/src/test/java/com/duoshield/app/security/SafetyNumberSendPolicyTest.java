@@ -48,4 +48,30 @@ public class SafetyNumberSendPolicyTest {
         assertFalse(VerificationStore.isSafetyNumberKey(null, "alice"));
         assertFalse(VerificationStore.isSafetyNumberKey("safety_num_changed_alice", null));
     }
+
+    @Test
+    public void evaluateBadgeReturnsExpectedTrustBadgeForDirectAndGroupChats() {
+        assertEquals(SafetyNumberSendPolicy.BadgeState.NONE,
+                SafetyNumberSendPolicy.evaluateBadge(false, false, false));
+        assertEquals(SafetyNumberSendPolicy.BadgeState.KEY_CHANGED,
+                SafetyNumberSendPolicy.evaluateBadge(false, false, true));
+        assertEquals(SafetyNumberSendPolicy.BadgeState.QR_MISMATCH,
+                SafetyNumberSendPolicy.evaluateBadge(false, true, true));
+        assertEquals(SafetyNumberSendPolicy.BadgeState.QR_MISMATCH,
+                SafetyNumberSendPolicy.evaluateBadge(false, true, false));
+        // Group chats never show a 1:1 safety-number badge
+        assertEquals(SafetyNumberSendPolicy.BadgeState.NONE,
+                SafetyNumberSendPolicy.evaluateBadge(true, true, true));
+    }
+
+    @Test
+    public void verificationStoreRecognizesAnySafetyNumberPrefKey() {
+        assertTrue(VerificationStore.isAnySafetyNumberKey("safety_num_changed_alice"));
+        assertTrue(VerificationStore.isAnySafetyNumberKey("safety_num_mismatch_bob"));
+        assertTrue(VerificationStore.isAnySafetyNumberKey("verified_at_carol"));
+        assertTrue(VerificationStore.isAnySafetyNumberKey("verified_fp_dave"));
+        assertFalse(VerificationStore.isAnySafetyNumberKey("theme_mode"));
+        assertFalse(VerificationStore.isAnySafetyNumberKey(""));
+        assertFalse(VerificationStore.isAnySafetyNumberKey(null));
+    }
 }

@@ -6,15 +6,20 @@ import android.view.View;
 import android.view.ViewGroup;
 import android.widget.ImageView;
 import android.widget.TextView;
+import android.content.Context;
 import androidx.annotation.NonNull;
+import androidx.core.content.ContextCompat;
 import androidx.recyclerview.widget.DiffUtil;
 import androidx.recyclerview.widget.RecyclerView;
 import com.duoshield.app.R;
 import com.duoshield.app.models.Conversation;
+import com.duoshield.app.security.SafetyNumberSendPolicy;
 import com.duoshield.app.util.PresenceFormatter;
 import com.duoshield.app.util.TimeFormatter;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 
 public class ConversationAdapter
         extends RecyclerView.Adapter<ConversationAdapter.ViewHolder> {
@@ -25,6 +30,7 @@ public class ConversationAdapter
     }
 
     private List<Conversation> items = new ArrayList<>();
+    private final Map<String, SafetyNumberSendPolicy.BadgeState> safetyBadges = new HashMap<>();
     private final OnConversationClickListener listener;
 
     /** Teal-palette shades for avatar initials when no photo is available. */
@@ -67,6 +73,32 @@ public class ConversationAdapter
         diff.dispatchUpdatesTo(this);
     }
 
+    /**
+     * Updates the per-partner Signal safety-number warning badge map and dispatches
+     * targeted {@link #notifyItemChanged(int)} calls only for rows whose badge changed.
+     */
+    public void updateSafetyStates(Map<String, SafetyNumberSendPolicy.BadgeState> nextStates) {
+        Map<String, SafetyNumberSendPolicy.BadgeState> safeNext =
+                (nextStates != null) ? nextStates : new HashMap<>();
+        List<Integer> changedPositions = new ArrayList<>();
+        for (int i = 0; i < items.size(); i++) {
+            Conversation c = items.get(i);
+            if (c.isGroup || c.partnerUid == null) continue;
+            SafetyNumberSendPolicy.BadgeState prev = safetyBadges.get(c.partnerUid);
+            if (prev == null) prev = SafetyNumberSendPolicy.BadgeState.NONE;
+            SafetyNumberSendPolicy.BadgeState next = safeNext.get(c.partnerUid);
+            if (next == null) next = SafetyNumberSendPolicy.BadgeState.NONE;
+            if (prev != next) {
+                changedPositions.add(i);
+            }
+        }
+        safetyBadges.clear();
+        safetyBadges.putAll(safeNext);
+        for (int pos : changedPositions) {
+            notifyItemChanged(pos);
+        }
+    }
+
     @NonNull @Override
     public ViewHolder onCreateViewHolder(@NonNull ViewGroup parent, int viewType) {
         View v = LayoutInflater.from(parent.getContext())
@@ -81,6 +113,40 @@ public class ConversationAdapter
         // Name
         String name = c.partnerName != null ? c.partnerName : "Unknown";
         h.name.setText(name);
+
+        // Signal safety-number warning badge (1:1 chats only)
+        if (h.safetyBadge != null) {
+            SafetyNumberSendPolicy.BadgeState badgeState =
+                    (!c.isGroup && c.partnerUid != null)
+                            ? safetyBadges.get(c.partnerUid)
+                            : SafetyNumberSendPolicy.BadgeState.NONE;
+            if (badgeState == null) badgeState = SafetyNumberSendPolicy.BadgeState.NONE;
+            Context ctx = h.safetyBadge.getContext();
+            if (badgeState == SafetyNumberSendPolicy.BadgeState.QR_MISMATCH) {
+                h.safetyBadge.setVisibility(View.VISIBLE);
+                h.safetyBadge.setText(R.string.safety_badge_qr_mismatch);
+                h.safetyBadge.setTextColor(Color.WHITE);
+                h.safetyBadge.setContentDescription(
+                        ctx.getString(R.string.safety_badge_qr_mismatch_desc, name));
+                if (h.safetyBadge.getBackground() != null) {
+                    h.safetyBadge.getBackground().mutate().setTint(
+                            ContextCompat.getColor(ctx, R.color.ds_danger));
+                }
+            } else if (badgeState == SafetyNumberSendPolicy.BadgeState.KEY_CHANGED) {
+                h.safetyBadge.setVisibility(View.VISIBLE);
+                h.safetyBadge.setText(R.string.safety_badge_key_changed);
+                h.safetyBadge.setTextColor(0xFF1A1200);
+                h.safetyBadge.setContentDescription(
+                        ctx.getString(R.string.safety_badge_key_changed_desc, name));
+                if (h.safetyBadge.getBackground() != null) {
+                    h.safetyBadge.getBackground().mutate().setTint(
+                            ContextCompat.getColor(ctx, R.color.ds_warning));
+                }
+            } else {
+                h.safetyBadge.setVisibility(View.GONE);
+                h.safetyBadge.setContentDescription(null);
+            }
+        }
 
         // Timestamp
         h.time.setText(TimeFormatter.format(c.lastMessageTs));
@@ -171,20 +237,21 @@ public class ConversationAdapter
 
     static class ViewHolder extends RecyclerView.ViewHolder {
         ImageView avatar;
-        TextView  initial, name, preview, time, badge, tvLastSeen;
+        TextView  initial, name, preview, time, badge, tvLastSeen, safetyBadge;
         View      onlineDot, typing;
 
         ViewHolder(@NonNull View v) {
             super(v);
-            avatar     = v.findViewById(R.id.iv_avatar);
-            initial    = v.findViewById(R.id.tv_avatar_initial);
-            name       = v.findViewById(R.id.tv_name);
-            preview    = v.findViewById(R.id.tv_preview);
-            time       = v.findViewById(R.id.tv_time);
-            badge      = v.findViewById(R.id.tv_badge);
-            typing     = v.findViewById(R.id.tv_typing);
-            onlineDot  = v.findViewById(R.id.online_dot);
-            tvLastSeen = v.findViewById(R.id.tv_last_seen);
+            avatar      = v.findViewById(R.id.iv_avatar);
+            initial     = v.findViewById(R.id.tv_avatar_initial);
+            name        = v.findViewById(R.id.tv_name);
+            preview     = v.findViewById(R.id.tv_preview);
+            time        = v.findViewById(R.id.tv_time);
+            badge       = v.findViewById(R.id.tv_badge);
+            safetyBadge = v.findViewById(R.id.tv_safety_badge);
+            typing      = v.findViewById(R.id.tv_typing);
+            onlineDot   = v.findViewById(R.id.online_dot);
+            tvLastSeen  = v.findViewById(R.id.tv_last_seen);
         }
     }
 

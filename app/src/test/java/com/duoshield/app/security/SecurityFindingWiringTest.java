@@ -551,4 +551,19 @@ public class SecurityFindingWiringTest {
                 cleaner.contains("DownloadResumePolicy.PARTIAL_PREFIX")
                         && cleaner.contains("DownloadResumePolicy.PARTIAL_SUFFIX"));
     }
+
+    @Test
+    public void conversationListSurfacesLiveSafetyNumberWarningBadges() throws IOException {
+        String list = readProjectFile("app/src/main/java/com/duoshield/app/ConversationListActivity.java");
+        assertTrue("ConversationListActivity must observe safety-number prefs and update adapter badges",
+                list.contains("registerOnSharedPreferenceChangeListener(safetyNumberPrefsListener)")
+                        && list.contains("unregisterOnSharedPreferenceChangeListener(safetyNumberPrefsListener)")
+                        && list.contains("VerificationStore.isAnySafetyNumberKey(key)")
+                        && list.contains("adapter.updateSafetyStates("));
+        String adapter = readProjectFile("app/src/main/java/com/duoshield/app/ui/ConversationAdapter.java");
+        assertTrue("ConversationAdapter must bind tv_safety_badge from SafetyNumberSendPolicy.BadgeState",
+                adapter.contains("R.id.tv_safety_badge")
+                        && adapter.contains("SafetyNumberSendPolicy.BadgeState.QR_MISMATCH")
+                        && adapter.contains("SafetyNumberSendPolicy.BadgeState.KEY_CHANGED"));
+    }
 }
