@@ -163,7 +163,7 @@ public final class B2StorageHelper {
      * {@code byte[]} at all (see {@link #loadMediaToFile}), so refusing oversized
      * entries here costs nothing: the disk cache still absorbs the repeat-view case.
      */
-    private static final int MAX_CACHE_ENTRY_BYTES;
+    private static volatile int MAX_CACHE_ENTRY_BYTES;
     static {
         long maxHeap  = Runtime.getRuntime().maxMemory();
         int  cacheMax = (int) Math.min(96L * 1024 * 1024,
@@ -1082,6 +1082,40 @@ public final class B2StorageHelper {
     public static void clearMemoryCaches() {
         MEDIA_CACHE.evictAll();
         THUMB_CACHE.evictAll();
+    }
+
+    /**
+     * Scales {@link #MEDIA_CACHE} and {@link #THUMB_CACHE} to the resolved
+     * {@link DevicePerformanceTier}. Called once during {@code DuoShieldApp.onCreate()}.
+     */
+    public static void applyPerformanceTier(DevicePerformanceTier tier) {
+        if (tier == null) return;
+        int mediaTarget = tier.b2MediaCacheBytes();
+        int thumbTarget = tier.b2ThumbCacheBytes();
+        if (tier != DevicePerformanceTier.LOW) {
+            long maxHeap = Runtime.getRuntime().maxMemory();
+            mediaTarget = (int) Math.min(96L * 1024 * 1024,
+                    Math.max(mediaTarget, maxHeap / 5));
+        }
+        MEDIA_CACHE.resize(mediaTarget);
+        MAX_CACHE_ENTRY_BYTES = Math.max(1024 * 1024, mediaTarget / 4);
+        THUMB_CACHE.resize(thumbTarget);
+    }
+
+    /**
+     * Releases decrypted media RAM when Android signals memory pressure or UI backgrounding.
+     * Crucial on low-RAM / Android Go devices (e.g. Poco C51) to avoid GC stalls and LMK kills.
+     */
+    public static void trimMemory(int level) {
+        if (level >= android.content.ComponentCallbacks2.TRIM_MEMORY_MODERATE
+                || level == android.content.ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL) {
+            MEDIA_CACHE.evictAll();
+            THUMB_CACHE.evictAll();
+        } else if (level >= android.content.ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN
+                || level >= android.content.ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW) {
+            MEDIA_CACHE.trimToSize(Math.max(0, MEDIA_CACHE.maxSize() / 4));
+            THUMB_CACHE.trimToSize(Math.max(0, THUMB_CACHE.maxSize() / 2));
+        }
         CAP_TOKEN_CACHE.clear();
     }
 

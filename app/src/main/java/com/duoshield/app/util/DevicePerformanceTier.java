@@ -136,9 +136,15 @@ public enum DevicePerformanceTier {
             tier = LOW;
             reason = "32-bit-only ABI";
         } else if (cpu.allCoresInOrder) {
-            // The Helio P35 case: arm64, 8 cores, 2.2 GHz, but every core is an in-order A53.
+            // The Helio P35/G36 case: arm64, 8 cores, 2.2 GHz, but every core is an in-order A53.
             tier = LOW;
             reason = "all " + cpu.coresDescribed + " cores are in-order/little";
+        } else if (isKnownLowTierSoc(socModel(), Build.HARDWARE, Build.BOARD)) {
+            // Poco C51 (MediaTek Helio G36 / MT6765V/XB) & similar all-A53 budget SoCs:
+            // some Android 12/13 kernels mask /proc/cpuinfo part IDs while clocking at 2.2 GHz
+            // with 4-6 GB RAM, which would otherwise slip past the masked-clock fallback into MID.
+            tier = LOW;
+            reason = "known low-tier SoC (" + socModel() + "/" + Build.HARDWARE + ")";
         } else if (lowRamFlagged) {
             tier = LOW;
             reason = "isLowRamDevice";
@@ -365,6 +371,47 @@ public enum DevicePerformanceTier {
     /** Firestore's persistent cache budget. */
     public long firestoreCacheBytes() {
         return (this == LOW ? 32L : 100L) * 1024L * 1024L;
+    }
+
+    /**
+     * In-memory decrypted media cache cap for {@link B2StorageHelper}.
+     * On LOW-tier / Android Go devices (e.g. Poco C51), pinning 32–48 MB of raw byte[]
+     * triggers aggressive Cortex-A53 GC pauses and LMK kills; 12 MB keeps recent chat
+     * photos/voice notes warm while freeing ~26–36 MB of JVM heap.
+     */
+    public int b2MediaCacheBytes() {
+        return (this == LOW ? 12 : 48) * 1024 * 1024;
+    }
+
+    /** In-memory video thumbnail cache cap for {@link B2StorageHelper}. */
+    public int b2ThumbCacheBytes() {
+        return (this == LOW ? 3 : 8) * 1024 * 1024;
+    }
+
+    /** Maximum incoming media items prefetched per chat session on unmetered Wi-Fi. */
+    public int mediaPrefetchLimit() {
+        return this == LOW ? 2 : MediaPrefetchPolicy.MAX_PREFETCH_PER_SESSION;
+    }
+
+    /**
+     * Matches known all-in-order budget SoCs (e.g. Poco C51's MediaTek Helio G36 / MT6765V/XB)
+     * so they resolve to {@link #LOW} even when Android 12/13 masks {@code /proc/cpuinfo}.
+     * Pure JVM helper for unit tests.
+     */
+    static boolean isKnownLowTierSoc(String socModel, String hardware, String board) {
+        String combined = ((socModel != null ? socModel : "") + " "
+                + (hardware != null ? hardware : "") + " "
+                + (board != null ? board : "")).toUpperCase(java.util.Locale.US);
+        return combined.contains("MT6765")
+                || combined.contains("MT6762")
+                || combined.contains("MT6761")
+                || combined.contains("MT6739")
+                || combined.contains("HELIO G36")
+                || combined.contains("HELIO G35")
+                || combined.contains("HELIO G25")
+                || combined.contains("HELIO P35")
+                || combined.contains("HELIO P22")
+                || combined.contains("HELIO A22");
     }
 
     // ---------------------------------------------------------------------------------------
