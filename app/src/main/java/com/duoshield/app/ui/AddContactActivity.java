@@ -182,8 +182,9 @@ public class AddContactActivity extends BaseActivity {
         // S08-L1 + Leap #23: deep links are attacker-controlled input from exported
         // ACTION_VIEW intents. Require exact action/scheme/host/single-segment path
         // plus canonical Account ID validation.
-        String userId = AccountIdValidator.parseDeepLinkAccountId(
+        String rawUserId = AccountIdValidator.parseDeepLinkAccountId(
                 intent.getAction(), data.getScheme(), data.getHost(), data.getPath());
+        String userId = AccountIdValidator.canonicalizeOrNull(rawUserId);
         if (userId != null && etPartnerUserId != null) {
             etPartnerUserId.setText(userId);
             Toast.makeText(this, "Account ID loaded from link", Toast.LENGTH_SHORT).show();
