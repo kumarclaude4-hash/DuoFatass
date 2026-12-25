@@ -289,7 +289,7 @@ public class NotificationStyler {
             // or when the partner has an unresolved safety-number change/mismatch.
             boolean allowInlineReply =
                     com.duoshield.app.security.SafetyNumberSendPolicy.evaluateBackgroundSend(
-                            com.duoshield.app.util.AppLockManager.isLockEnabled(ctx),
+                            (com.duoshield.app.util.PinManager.hasPinSet(ctx) || com.duoshield.app.util.AppLockManager.shouldLock(ctx)),
                             com.duoshield.app.util.VerificationStore.isMismatch(ctx, partnerUid),
                             com.duoshield.app.util.VerificationStore.isSafetyNumberChanged(ctx, partnerUid))
                     == com.duoshield.app.security.SafetyNumberSendPolicy.BackgroundSendDecision.ALLOW;
