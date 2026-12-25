@@ -445,17 +445,17 @@ public class MessageAdapter extends RecyclerView.Adapter<RecyclerView.ViewHolder
     @Override
     public void onBindViewHolder(@NonNull RecyclerView.ViewHolder holder, int position,
                                  @NonNull List<Object> payloads) {
-        if (payloads.contains(PAYLOAD_STATUS) && holder instanceof MsgVH) {
+        if (payloads.contains(PAYLOAD_STATUS) && holder instanceof MsgViewHolder) {
             Object item = displayItems.get(position);
             if (item instanceof Message) {
-                bindStatusAndSeen((MsgVH) holder, (Message) item);
+                bindStatusAndSeen((MsgViewHolder) holder, (Message) item);
                 return;
             }
         }
         super.onBindViewHolder(holder, position, payloads);
     }
 
-    private void bindStatusAndSeen(MsgVH h, Message msg) {
+    private void bindStatusAndSeen(MsgViewHolder h, Message msg) {
         com.duoshield.app.util.MessageStatusHelper.bind(h.tickIcon, msg,
             myUid != null ? myUid : "");
         if (h.tvSeenAt != null) {
