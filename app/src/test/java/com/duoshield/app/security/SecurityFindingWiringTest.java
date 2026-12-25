@@ -537,4 +537,18 @@ public class SecurityFindingWiringTest {
                 chat.contains("guardSendForSafetyNumber(")
                         && chat.contains("SafetyNumberSendPolicy.evaluate("));
     }
+
+    @Test
+    public void streamingDownloadsSupportResumableHttpRangeAndCleanup() throws IOException {
+        String b2 = readProjectFile("app/src/main/java/com/duoshield/app/util/B2StorageHelper.java");
+        assertTrue("B2StorageHelper must evaluate streaming download responses via DownloadResumePolicy",
+                b2.contains("DownloadResumePolicy.formatRangeHeader(")
+                        && b2.contains("DownloadResumePolicy.evaluateResponse(")
+                        && b2.contains("DownloadResumePolicy.isCompleteDownload(")
+                        && b2.contains("PARTIAL_DOWNLOAD_LOCKS"));
+        String cleaner = readProjectFile("app/src/main/java/com/duoshield/app/util/TempFileCleaner.java");
+        assertTrue("TempFileCleaner must sweep stale resumable partial download files",
+                cleaner.contains("DownloadResumePolicy.PARTIAL_PREFIX")
+                        && cleaner.contains("DownloadResumePolicy.PARTIAL_SUFFIX"));
+    }
 }

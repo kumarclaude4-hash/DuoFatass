@@ -33,6 +33,7 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicReference;
 
 import javax.crypto.Cipher;
 import javax.crypto.CipherInputStream;
@@ -191,6 +192,10 @@ public final class B2StorageHelper {
     // completes, without this they would each fire a separate network call and
     // decryption. With this map, only the first fires; the rest queue on it and
     // all receive the result together once the single download finishes.
+    /** Per-partial-file lock preventing concurrent range-download writes to the same ciphertext scratch file. */
+    private static final ConcurrentHashMap<String, Object> PARTIAL_DOWNLOAD_LOCKS =
+            new ConcurrentHashMap<>();
+
     private static final ConcurrentHashMap<String, List<MediaCallback>> IN_FLIGHT =
             new ConcurrentHashMap<>();
 
@@ -2094,15 +2099,91 @@ public final class B2StorageHelper {
         downloadViaSigV4ToDisk(b2Path, dest);
     }
 
-    /** Streams an OkHttp response body straight to disk — never buffers the whole thing. */
-    private static void streamResponseToFile(Response response, File dest) throws IOException {
+    /**
+     * Streams an OkHttp response body straight to disk — never buffers the whole thing.
+     * Supports appending for RFC 9110 {@code 206 Partial Content} resumes and verifies
+     * that the resulting file size matches {@code expectedTotalBytes} when known so a
+     * silently truncated socket stream immediately triggers a resumable retry.
+     */
+    private static void streamResponseToFile(Response response, File dest,
+                                             boolean append, long expectedTotalBytes)
+            throws IOException {
         ResponseBody body = response.body();
         if (body == null) throw new IOException("Empty response body");
         try (InputStream in = body.byteStream();
-             FileOutputStream out = new FileOutputStream(dest)) {
+             FileOutputStream out = new FileOutputStream(dest, append)) {
             byte[] buf = new byte[BUFFER_SIZE];
             int n;
             while ((n = in.read(buf)) != -1) out.write(buf, 0, n);
+        }
+        long actual = dest.length();
+        if (!DownloadResumePolicy.isCompleteDownload(actual, expectedTotalBytes)) {
+            throw new IOException("Truncated download: got " + actual
+                    + " of " + expectedTotalBytes + " bytes");
+        }
+    }
+
+    /**
+     * Evaluates an HTTP response via {@link DownloadResumePolicy} and streams, appends,
+     * completes, resets, or throws accordingly. Shared across Worker, presigned, and SigV4
+     * streaming downloads so Range-resume invariants cannot drift between backends.
+     */
+    private static void handleResumableDownloadResponse(String backendLabel,
+                                                        String objectKey,
+                                                        Response response,
+                                                        File dest,
+                                                        long requestedOffset,
+                                                        AtomicReference<String> seenEtag)
+            throws IOException, NonRetryableException {
+        int code = response.code();
+        ResponseBody body = response.body();
+        long contentLength = (body != null) ? body.contentLength() : -1L;
+        DownloadResumePolicy.ResumeDecision decision = DownloadResumePolicy.evaluateResponse(
+                code,
+                requestedOffset,
+                response.header("Content-Range"),
+                contentLength,
+                seenEtag.get(),
+                response.header("ETag"));
+
+        switch (decision.action) {
+            case ALREADY_COMPLETE:
+                Log.d(TAG, backendLabel + " partial file already complete: "
+                        + objectKey + " (" + dest.length() + " B)");
+                return;
+            case WRITE_FULL:
+                seenEtag.set(decision.normalizedEtag);
+                streamResponseToFile(response, dest, false, decision.expectedTotalBytes);
+                Log.d(TAG, backendLabel + " stream-downloaded: "
+                        + objectKey + " (" + dest.length() + " B)");
+                return;
+            case APPEND_RANGE:
+                seenEtag.set(decision.normalizedEtag);
+                streamResponseToFile(response, dest, true, decision.expectedTotalBytes);
+                Log.d(TAG, backendLabel + " range-resumed from " + requestedOffset + " B: "
+                        + objectKey + " (" + dest.length() + " B)");
+                return;
+            case RESET_AND_RETRY:
+                //noinspection ResultOfMethodCallIgnored
+                dest.delete();
+                seenEtag.set(null);
+                throw new IOException(backendLabel + " range reset [" + code + "]: "
+                        + decision.reason);
+            case NON_RETRYABLE_ERROR: {
+                String err = (body != null) ? body.string() : "";
+                if (code == 404) {
+                    //noinspection ResultOfMethodCallIgnored
+                    dest.delete();
+                    throw new NonRetryableException(404, "File not found: " + objectKey);
+                }
+                throw new NonRetryableException(code,
+                        backendLabel + " GET failed [" + code + "]: " + err);
+            }
+            case RETRYABLE_ERROR:
+            default: {
+                String err = (body != null) ? body.string() : "";
+                throw new IOException(backendLabel + " GET failed [" + code + "]: " + err);
+            }
         }
     }
 
@@ -2111,45 +2192,39 @@ public final class B2StorageHelper {
         String url       = getWorkerUrl() + "/" + objectKey;
         // SEC-A01: per-object read capability token (replaces shared WORKER_SECRET).
         String capToken = fetchMediaCapabilityToken(objectKey, "read");
+        AtomicReference<String> seenEtag = new AtomicReference<>(null);
         withRetry("worker-download-disk:" + objectKey, () -> {
-            Request request = new Request.Builder()
+            long existingBytes = dest.isFile() ? dest.length() : 0L;
+            Request.Builder rb = new Request.Builder()
                     .url(url)
                     .get()
                     .header("X-Client-ID",   getClientId())
-                    .header("Authorization", "Bearer " + capToken)
-                    .build();
-            try (Response response = STREAMING_HTTP_CLIENT.newCall(request).execute()) {
-                int code = response.code();
-                if (code == 200) {
-                    streamResponseToFile(response, dest);
-                    Log.d(TAG, "Worker stream-downloaded: " + objectKey + " (" + dest.length() + " B)");
-                    return null;
-                }
-                ResponseBody errBody = response.body();
-                String err = errBody != null ? errBody.string() : "";
-                if (code == 404) throw new NonRetryableException(404, "File not found: " + objectKey);
-                if (code >= 400 && code < 500)
-                    throw new NonRetryableException(code, "Worker GET failed [" + code + "]: " + err);
-                throw new IOException("Worker GET failed [" + code + "]: " + err);
+                    .header("Authorization", "Bearer " + capToken);
+            if (existingBytes > 0L) {
+                rb.header("Range", DownloadResumePolicy.formatRangeHeader(existingBytes));
+            }
+            try (Response response = STREAMING_HTTP_CLIENT.newCall(rb.build()).execute()) {
+                handleResumableDownloadResponse("Worker", objectKey, response, dest,
+                        existingBytes, seenEtag);
+                return null;
             }
         });
     }
 
     private static void downloadViaPublicUrlToDisk(String b2Path, File dest) throws Exception {
         String objectKey = toObjectKey(b2Path);
+        AtomicReference<String> seenEtag = new AtomicReference<>(null);
         withRetry("dl-presigned-disk:" + objectKey, () -> {
             String presignedUrl = fetchPresignedGetUrl(objectKey);
-            Request request = new Request.Builder().url(presignedUrl).get().build();
-            try (Response response = STREAMING_HTTP_CLIENT.newCall(request).execute()) {
-                int code = response.code();
-                if (code == 200) {
-                    streamResponseToFile(response, dest);
-                    return null;
-                }
-                if (code >= 400 && code < 500)
-                    throw new NonRetryableException(code,
-                            "B2 presigned GET failed [" + code + "]: " + objectKey);
-                throw new IOException("B2 presigned GET failed [" + code + "]: " + objectKey);
+            long existingBytes = dest.isFile() ? dest.length() : 0L;
+            Request.Builder rb = new Request.Builder().url(presignedUrl).get();
+            if (existingBytes > 0L) {
+                rb.header("Range", DownloadResumePolicy.formatRangeHeader(existingBytes));
+            }
+            try (Response response = STREAMING_HTTP_CLIENT.newCall(rb.build()).execute()) {
+                handleResumableDownloadResponse("B2 presigned", objectKey, response, dest,
+                        existingBytes, seenEtag);
+                return null;
             }
         });
     }
@@ -2159,19 +2234,36 @@ public final class B2StorageHelper {
         String bucket    = getBucket();
         String region    = getRegion();
         String host      = "s3." + region + ".backblazeb2.com";
+        AtomicReference<String> seenEtag = new AtomicReference<>(null);
 
         withRetry("download-disk:" + objectKey, () -> {
+            long existingBytes = dest.isFile() ? dest.length() : 0L;
+            String rangeValue  = existingBytes > 0L
+                    ? DownloadResumePolicy.formatRangeHeader(existingBytes)
+                    : null;
+
             Date now         = new Date();
             String dateStamp = utcFormat("yyyyMMdd", now);
             String amzDate   = utcFormat("yyyyMMdd'T'HHmmss'Z'", now);
             String urlStr    = getEndpoint() + "/" + bucket + "/" + objectKey;
 
-            String canonicalHeaders =
-                    "host:" + host + "\n"
-                    + "x-amz-content-sha256:" + EMPTY_BODY_HASH + "\n"
-                    + "x-amz-date:" + amzDate + "\n";
-            String signedHeaders = "host;x-amz-content-sha256;x-amz-date";
-            String canonicalUri  = "/" + bucket + "/" + objectKey;
+            String canonicalHeaders;
+            String signedHeaders;
+            if (rangeValue != null) {
+                canonicalHeaders =
+                        "host:" + host + "\n"
+                        + "range:" + rangeValue + "\n"
+                        + "x-amz-content-sha256:" + EMPTY_BODY_HASH + "\n"
+                        + "x-amz-date:" + amzDate + "\n";
+                signedHeaders = "host;range;x-amz-content-sha256;x-amz-date";
+            } else {
+                canonicalHeaders =
+                        "host:" + host + "\n"
+                        + "x-amz-content-sha256:" + EMPTY_BODY_HASH + "\n"
+                        + "x-amz-date:" + amzDate + "\n";
+                signedHeaders = "host;x-amz-content-sha256;x-amz-date";
+            }
+            String canonicalUri = "/" + bucket + "/" + objectKey;
 
             String canonicalRequest = "GET\n" + canonicalUri + "\n\n"
                     + canonicalHeaders + "\n" + signedHeaders + "\n" + EMPTY_BODY_HASH;
@@ -2186,25 +2278,20 @@ public final class B2StorageHelper {
                     + ", SignedHeaders=" + signedHeaders
                     + ", Signature=" + signature;
 
-            Request request = new Request.Builder()
+            Request.Builder rb = new Request.Builder()
                     .url(urlStr)
                     .get()
                     .addHeader("Authorization",        authorization)
                     .addHeader("x-amz-date",           amzDate)
-                    .addHeader("x-amz-content-sha256", EMPTY_BODY_HASH)
-                    .build();
+                    .addHeader("x-amz-content-sha256", EMPTY_BODY_HASH);
+            if (rangeValue != null) {
+                rb.addHeader("Range", rangeValue);
+            }
 
-            try (Response response = STREAMING_HTTP_CLIENT.newCall(request).execute()) {
-                int code = response.code();
-                if (code == 200) {
-                    streamResponseToFile(response, dest);
-                    return null;
-                }
-                ResponseBody errBody = response.body();
-                String err = errBody != null ? errBody.string() : "";
-                if (code >= 400 && code < 500)
-                    throw new NonRetryableException(code, "B2 download failed [" + code + "]: " + err);
-                throw new IOException("B2 download failed [" + code + "]: " + err);
+            try (Response response = STREAMING_HTTP_CLIENT.newCall(rb.build()).execute()) {
+                handleResumableDownloadResponse("B2", objectKey, response, dest,
+                        existingBytes, seenEtag);
+                return null;
             }
         });
     }
@@ -2289,14 +2376,46 @@ public final class B2StorageHelper {
      * {@link #decryptFileToFile}, cleaning up the intermediate encrypted temp file even on
      * failure. Call from a background thread.
      */
+    /**
+     * Resolves a deterministic per-object partial ciphertext file inside {@code parentDir}
+     * so interrupted downloads preserve their downloaded encrypted prefix across retries
+     * and resume via HTTP {@code Range}.
+     */
+    private static File resolvePartialCiphertextFile(String objectKey, File parentDir)
+            throws IOException {
+        if (parentDir == null) {
+            return File.createTempFile(DownloadResumePolicy.PARTIAL_PREFIX,
+                    DownloadResumePolicy.PARTIAL_SUFFIX);
+        }
+        return new File(parentDir, DownloadResumePolicy.partialFileName(objectKey));
+    }
+
     public static void downloadAndDecryptToFile(String b2Path, String keyBase64, File dest)
             throws Exception {
-        File tmp = File.createTempFile("b2dl_", ".enc", dest.getParentFile());
-        try {
-            downloadFileToDisk(b2Path, tmp);
-            decryptFileToFile(tmp, keyBase64, dest);
-        } finally {
-            tmp.delete();
+        String objectKey = toObjectKey(b2Path);
+        File partial = resolvePartialCiphertextFile(objectKey, dest.getParentFile());
+        Object lock = PARTIAL_DOWNLOAD_LOCKS.computeIfAbsent(
+                partial.getAbsolutePath(), k -> new Object());
+        synchronized (lock) {
+            boolean deletePartial = false;
+            try {
+                downloadFileToDisk(b2Path, partial);
+                decryptFileToFile(partial, keyBase64, dest);
+                deletePartial = true;
+            } catch (NonRetryableException e) {
+                deletePartial = true;
+                throw e;
+            } catch (Exception e) {
+                if (DownloadResumePolicy.isCryptoIntegrityFailure(e)) {
+                    deletePartial = true;
+                }
+                throw e;
+            } finally {
+                if (deletePartial) {
+                    //noinspection ResultOfMethodCallIgnored
+                    partial.delete();
+                }
+            }
         }
     }
 
@@ -2799,13 +2918,30 @@ public final class B2StorageHelper {
      */
     public static void downloadAndDecryptChunkedToFile(String b2Path, String keyBase64, File dest)
             throws Exception {
-        File tmp = File.createTempFile("b2dlc_", ".enc", dest.getParentFile());
-        try {
-            downloadFileToDisk(b2Path, tmp);
-            decryptChunkedFileToFile(tmp, keyBase64, toObjectKey(b2Path), dest);
-        } finally {
-            //noinspection ResultOfMethodCallIgnored
-            tmp.delete();
+        String objectKey = toObjectKey(b2Path);
+        File partial = resolvePartialCiphertextFile(objectKey, dest.getParentFile());
+        Object lock = PARTIAL_DOWNLOAD_LOCKS.computeIfAbsent(
+                partial.getAbsolutePath(), k -> new Object());
+        synchronized (lock) {
+            boolean deletePartial = false;
+            try {
+                downloadFileToDisk(b2Path, partial);
+                decryptChunkedFileToFile(partial, keyBase64, objectKey, dest);
+                deletePartial = true;
+            } catch (NonRetryableException e) {
+                deletePartial = true;
+                throw e;
+            } catch (Exception e) {
+                if (DownloadResumePolicy.isCryptoIntegrityFailure(e)) {
+                    deletePartial = true;
+                }
+                throw e;
+            } finally {
+                if (deletePartial) {
+                    //noinspection ResultOfMethodCallIgnored
+                    partial.delete();
+                }
+            }
         }
     }
 }
