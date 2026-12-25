@@ -125,6 +125,32 @@ public class IncomingCallActivity extends AppCompatActivity {
 
         tvName.setText(callerName);
         tvInitial.setText(callerName.substring(0, 1).toUpperCase(Locale.US));
+
+        TextView tvSafetyWarning = findViewById(R.id.tvIncomingSafetyWarning);
+        if (tvSafetyWarning != null && callerId != null && !callerId.isEmpty()) {
+            com.duoshield.app.security.SafetyNumberSendPolicy.BadgeState trustState =
+                    com.duoshield.app.security.SafetyNumberSendPolicy.evaluateBadge(
+                            false,
+                            com.duoshield.app.util.VerificationStore.isMismatch(this, callerId),
+                            com.duoshield.app.util.VerificationStore.isSafetyNumberChanged(this, callerId));
+            if (trustState == com.duoshield.app.security.SafetyNumberSendPolicy.BadgeState.QR_MISMATCH) {
+                tvSafetyWarning.setVisibility(View.VISIBLE);
+                tvSafetyWarning.setText(R.string.incoming_call_safety_qr_mismatch);
+                tvSafetyWarning.setTextColor(android.graphics.Color.WHITE);
+                if (tvSafetyWarning.getBackground() != null) {
+                    tvSafetyWarning.getBackground().mutate().setTint(
+                            ContextCompat.getColor(this, R.color.ds_danger));
+                }
+            } else if (trustState == com.duoshield.app.security.SafetyNumberSendPolicy.BadgeState.KEY_CHANGED) {
+                tvSafetyWarning.setVisibility(View.VISIBLE);
+                tvSafetyWarning.setText(R.string.incoming_call_safety_key_changed);
+                tvSafetyWarning.setTextColor(0xFF1A1200);
+                if (tvSafetyWarning.getBackground() != null) {
+                    tvSafetyWarning.getBackground().mutate().setTint(
+                            ContextCompat.getColor(this, R.color.ds_warning));
+                }
+            }
+        }
         tvType.setText(isVideo ? "Incoming video call" : "Incoming voice call");
 
         ImageView btnAccept  = findViewById(R.id.btnAcceptCall);
