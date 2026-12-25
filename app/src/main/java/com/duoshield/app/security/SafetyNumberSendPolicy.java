@@ -36,4 +36,33 @@ public final class SafetyNumberSendPolicy {
         }
         return Action.ALLOW;
     }
+
+    /** Trust warning badge surfaced on conversation-list rows for 1:1 chats. */
+    public enum BadgeState {
+        /** No warning badge (normal 1:1 chat or group chat). */
+        NONE,
+        /** Partner's Signal identity key changed and has not yet been re-verified. */
+        KEY_CHANGED,
+        /** Last manual QR verification explicitly failed — highest-priority warning. */
+        QR_MISMATCH
+    }
+
+    /**
+     * Evaluates which warning badge (if any) should appear on a conversation-list row.
+     * Group chats do not have a single 1:1 Signal safety number and always return {@link BadgeState#NONE}.
+     */
+    public static BadgeState evaluateBadge(boolean isGroup,
+                                           boolean isMismatch,
+                                           boolean isSafetyNumberChanged) {
+        if (isGroup) {
+            return BadgeState.NONE;
+        }
+        if (isMismatch) {
+            return BadgeState.QR_MISMATCH;
+        }
+        if (isSafetyNumberChanged) {
+            return BadgeState.KEY_CHANGED;
+        }
+        return BadgeState.NONE;
+    }
 }

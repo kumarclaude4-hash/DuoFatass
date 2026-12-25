@@ -308,4 +308,10 @@
     <string name="device_legacy_migration_title">Secure existing data before continuing</string>
     <string name="device_legacy_migration_message">DuoShield found existing secrets in legacy plaintext storage, but could not verify that every value was safely migrated into encrypted storage. New account setup and restore are paused to protect your keys. Do not clear app data or uninstall the app; the original data has been retained for recovery. Restart the device and try again. If this message continues, contact support before changing or removing app data.</string>
     <string name="device_unsupported_dismiss">Close</string>
+
+    <!-- Conversation-list safety-number warning badges -->
+    <string name="safety_badge_key_changed">Key changed</string>
+    <string name="safety_badge_qr_mismatch">Verify key!</string>
+    <string name="safety_badge_key_changed_desc">Safety number changed for %1$s</string>
+    <string name="safety_badge_qr_mismatch_desc">Safety number mismatch for %1$s — verify before sending</string>
 </resources>

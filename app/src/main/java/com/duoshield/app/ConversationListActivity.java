@@ -26,7 +26,9 @@ import com.duoshield.app.db.AppDatabase;
 import com.duoshield.app.models.Conversation;
 import com.duoshield.app.models.Group;
 import com.duoshield.app.models.Message;
+import com.duoshield.app.security.SafetyNumberSendPolicy;
 import com.duoshield.app.util.ForwardMessageHelper;
+import com.duoshield.app.util.VerificationStore;
 import com.duoshield.app.ui.ConversationAdapter;
 import com.duoshield.app.ui.CreateGroupActivity;
 import com.duoshield.app.ui.SeedPhraseDisplayActivity;
@@ -46,7 +48,9 @@ import com.google.firebase.firestore.FirebaseFirestore;
 import com.google.firebase.firestore.ListenerRegistration;
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
@@ -68,6 +72,8 @@ public class ConversationListActivity extends BaseActivity {
 
     private RecyclerView        recyclerView;
     private ConversationAdapter adapter;
+    private final SharedPreferences.OnSharedPreferenceChangeListener safetyNumberPrefsListener =
+            this::onSafetyNumberPrefChanged;
     private LinearLayout        emptyState;
     private LinearLayout        searchBar;
     private EditText            etSearch;
@@ -652,10 +658,13 @@ public class ConversationListActivity extends BaseActivity {
                 }
                 result = filtered;
             }
+            final Map<String, SafetyNumberSendPolicy.BadgeState> safetyStates =
+                    computeSafetyBadgeStates(result);
             runOnUiThread(() -> {
                 // Discard this result if a newer filter pass has already started.
                 if (mySeq != filterSeq) return;
                 adapter.setConversations(result);
+                adapter.updateSafetyStates(safetyStates);
                 showEmpty(adapter.getItemCount() == 0);
             });
         });
@@ -869,6 +878,8 @@ public class ConversationListActivity extends BaseActivity {
 
     @Override protected void onStop() {
         super.onStop();
+        getSharedPreferences("duoshield_prefs", MODE_PRIVATE)
+                .unregisterOnSharedPreferenceChangeListener(safetyNumberPrefsListener);
         // Deliberately keep the conversation listener alive. Reattaching it on every
         // background/foreground transition causes a billed initial read of the whole query.
         if (incomingCallWatcher != null) incomingCallWatcher.stop();
@@ -892,9 +903,47 @@ public class ConversationListActivity extends BaseActivity {
         // called onStop without a matching onStart — a rare but real lifecycle edge-case on
         // some OEMs), re-attach it here so the list never stays permanently frozen.
         if (listener == null) listenForConversation();
+        getSharedPreferences("duoshield_prefs", MODE_PRIVATE)
+                .registerOnSharedPreferenceChangeListener(safetyNumberPrefsListener);
+        refreshSafetyBadgesAsync();
         // Groups are stored in Room (no Firestore real-time listener for groups). Reload
         // them on every resume so that new group messages written to Room while this
         // activity was in the background are reflected immediately when the user returns.
         loadGroupsFromRoom();
+    }
+
+    private void onSafetyNumberPrefChanged(SharedPreferences prefs, String key) {
+        if (!VerificationStore.isAnySafetyNumberKey(key)) return;
+        refreshSafetyBadgesAsync();
+    }
+
+    private void refreshSafetyBadgesAsync() {
+        if (executor == null || executor.isShutdown() || adapter == null) return;
+        final List<Conversation> snapshot = new ArrayList<>(allConversations);
+        executor.execute(() -> {
+            final Map<String, SafetyNumberSendPolicy.BadgeState> safetyStates =
+                    computeSafetyBadgeStates(snapshot);
+            runOnUiThread(() -> {
+                if (isFinishing() || isDestroyed() || adapter == null) return;
+                adapter.updateSafetyStates(safetyStates);
+            });
+        });
+    }
+
+    private Map<String, SafetyNumberSendPolicy.BadgeState> computeSafetyBadgeStates(
+            List<Conversation> list) {
+        Map<String, SafetyNumberSendPolicy.BadgeState> states = new HashMap<>();
+        if (list == null) return states;
+        for (Conversation c : list) {
+            if (c == null || c.isGroup || c.partnerUid == null || c.partnerUid.isEmpty()) continue;
+            SafetyNumberSendPolicy.BadgeState state = SafetyNumberSendPolicy.evaluateBadge(
+                    false,
+                    VerificationStore.isMismatch(this, c.partnerUid),
+                    VerificationStore.isSafetyNumberChanged(this, c.partnerUid));
+            if (state != SafetyNumberSendPolicy.BadgeState.NONE) {
+                states.put(c.partnerUid, state);
+            }
+        }
+        return states;
     }
 }
