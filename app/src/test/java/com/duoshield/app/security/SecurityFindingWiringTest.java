@@ -590,4 +590,21 @@ public class SecurityFindingWiringTest {
         assertTrue("GroupChatActivity albums must stage ciphertext and enqueue MediaUploadWorker",
                 grp.contains("pending.albumItemsJson = com.duoshield.app.util.AlbumUploadManifest.encode(stagedItems)"));
     }
+
+    @Test
+    public void wifiIncomingMediaPrefetchUsesInMemoryCacheAndPolicyGate() throws IOException {
+        String b2 = readProjectFile("app/src/main/java/com/duoshield/app/util/B2StorageHelper.java");
+        assertTrue("B2StorageHelper prefetch must stay in-memory and share IN_FLIGHT dedup",
+                b2.contains("prefetchMediaIfEligible(")
+                        && b2.contains("NET_CAPABILITY_NOT_METERED")
+                        && b2.contains("cachePut(b2Path, plain)"));
+        String chat = readProjectFile("app/src/main/java/com/duoshield/app/ChatMediaActivity.java");
+        assertTrue("ChatMediaActivity must gate incoming prefetch via MediaPrefetchPolicy",
+                chat.contains("MediaPrefetchPolicy.shouldPrefetch(")
+                        && chat.contains("B2StorageHelper.prefetchMediaIfEligible("));
+        String grp = readProjectFile("app/src/main/java/com/duoshield/app/GroupChatActivity.java");
+        assertTrue("GroupChatActivity must gate incoming prefetch via MediaPrefetchPolicy",
+                grp.contains("MediaPrefetchPolicy.shouldPrefetch(")
+                        && grp.contains("B2StorageHelper.prefetchMediaIfEligible("));
+    }
 }

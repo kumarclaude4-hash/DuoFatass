@@ -310,6 +310,8 @@ public class ChatMediaActivity extends BaseActivity {
     private static final long DECRYPT_RETRY_DELAY_MS = 1_500L;
     // F-07: O(1) duplicate guard replaces the O(n) for-loop inside the snapshot listener.
     private final Set<String>     knownIds              = new java.util.HashSet<>();
+    private final java.util.concurrent.atomic.AtomicInteger prefetchedMediaCount =
+            new java.util.concurrent.atomic.AtomicInteger(0);
     // F-07: Firestore startAfter() cursor.
     //
     // INVARIANT: this value may ONLY ever be advanced from a resolved *server*
@@ -4798,6 +4800,7 @@ public class ChatMediaActivity extends BaseActivity {
                     if (resolvedMediaKey != null) toSave.setMediaKey(resolvedMediaKey);
                     if (pending.getThumb()    != null) toSave.setThumb(pending.getThumb());
                     toSave.setChunked(pending.isChunked());
+                    maybePrefetchIncomingMedia(toSave);
                     toSave.forwarded = pending.forwarded;
                     toSave.edited = pending.edited;
                     toSave.starred = pending.starred;
@@ -4880,4 +4883,24 @@ public class ChatMediaActivity extends BaseActivity {
         });
     }
 
+
+    private void maybePrefetchIncomingMedia(Message msg) {
+        if (msg == null || isFinishing() || isDestroyed()) return;
+        boolean fromMe = myUid != null && myUid.equals(msg.getSender());
+        if (!com.duoshield.app.util.MediaPrefetchPolicy.shouldPrefetch(
+                B2StorageHelper.isUnmeteredNetwork(this),
+                fromMe,
+                msg.getMediaType(),
+                msg.getMediaUrl(),
+                msg.getMediaKey(),
+                msg.isChunked(),
+                msg.getTimestamp(),
+                System.currentTimeMillis(),
+                prefetchedMediaCount.get())) {
+            return;
+        }
+        if (B2StorageHelper.prefetchMediaIfEligible(this, msg.getMediaUrl(), msg.getMediaKey())) {
+            prefetchedMediaCount.incrementAndGet();
+        }
+    }
 }

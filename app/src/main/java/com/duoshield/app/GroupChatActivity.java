@@ -125,6 +125,8 @@ public class GroupChatActivity extends BaseActivity {
 
     // ── Dedup guard ───────────────────────────────────────────────────────────
     private final Set<String> knownIds = new HashSet<>();
+    private final java.util.concurrent.atomic.AtomicInteger prefetchedMediaCount =
+            new java.util.concurrent.atomic.AtomicInteger(0);
 
     // ── Media / camera ────────────────────────────────────────────────────────
     private static final int  REQUEST_CAMERA_GROUP   = 205;
@@ -646,6 +648,7 @@ public class GroupChatActivity extends BaseActivity {
                 } else {
                     msg = new Message(id, groupId, sender, displayPlain, tsMs, false);
                 }
+                maybePrefetchIncomingMedia(msg);
                 msg.forwarded = Boolean.TRUE.equals(fwdFlag);
                 adapter.appendMessage(msg);
                 scrollToBottom();
@@ -1999,5 +2002,25 @@ public class GroupChatActivity extends BaseActivity {
                 Toast.makeText(this, "Member removed. Group key rotated.",
                     Toast.LENGTH_SHORT).show());
         });
+    }
+
+    private void maybePrefetchIncomingMedia(Message msg) {
+        if (msg == null || isFinishing() || isDestroyed()) return;
+        boolean fromMe = myUid != null && myUid.equals(msg.getSender());
+        if (!com.duoshield.app.util.MediaPrefetchPolicy.shouldPrefetch(
+                B2StorageHelper.isUnmeteredNetwork(this),
+                fromMe,
+                msg.getMediaType(),
+                msg.getMediaUrl(),
+                msg.getMediaKey(),
+                msg.isChunked(),
+                msg.getTimestamp(),
+                System.currentTimeMillis(),
+                prefetchedMediaCount.get())) {
+            return;
+        }
+        if (B2StorageHelper.prefetchMediaIfEligible(this, msg.getMediaUrl(), msg.getMediaKey())) {
+            prefetchedMediaCount.incrementAndGet();
+        }
     }
 }
