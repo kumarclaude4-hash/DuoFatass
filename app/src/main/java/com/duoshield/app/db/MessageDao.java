@@ -53,6 +53,17 @@ public interface MessageDao {
     @Query("UPDATE messages SET status = :status WHERE id = :messageId")
     void updateStatus(String messageId, String status);
 
+    // Monotonic receipt progression: never downgrades read -> delivered/sent or
+    // delivered -> sent, and never overwrites decrypt_failed.
+    @Query("UPDATE messages SET status = :status, "
+         + "delivered = CASE WHEN :status IN ('delivered', 'read') THEN 1 ELSE delivered END, "
+         + "seen = CASE WHEN :status = 'read' THEN 1 ELSE seen END "
+         + "WHERE id = :messageId AND (status IS NULL OR status != 'decrypt_failed') "
+         + "AND ((:status = 'read' AND status IN ('sent', 'delivered')) "
+         + "  OR (:status = 'delivered' AND (status IS NULL OR status IN ('pending', 'uploading', 'sent'))) "
+         + "  OR (:status = 'sent' AND (status IS NULL OR status IN ('pending', 'uploading', 'failed'))))")
+    void advanceStatus(String messageId, String status);
+
     @Query("UPDATE messages SET media_items = :mediaItems, status = :status WHERE id = :messageId")
     void updateMediaItemsAndStatus(String messageId, String mediaItems, String status);
 

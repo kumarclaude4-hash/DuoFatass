@@ -420,14 +420,55 @@ public class MessageAdapter extends RecyclerView.Adapter<RecyclerView.ViewHolder
      * @param ids    message IDs to update
      * @param status new status string (e.g. {@code "read"}, {@code "delivered"})
      */
+    private static final String PAYLOAD_STATUS = "payload_status";
+
     public void batchUpdateStatus(List<String> ids, String status) {
         if (ids == null || ids.isEmpty() || status == null) return;
         for (String msgId : ids) {
             Message msg = messagesById.get(msgId);
             if (msg == null) continue;
+            if (!com.duoshield.app.util.MessageStatusPolicy.canAdvance(msg.getStatus(), status)) {
+                continue;
+            }
             msg.setStatus(status);
+            if ("delivered".equals(status) || "read".equals(status)) {
+                msg.setDelivered(true);
+            }
+            if ("read".equals(status)) {
+                msg.setSeen(true);
+            }
             Integer pos = positionById.get(msgId);
-            if (pos != null) notifyItemChanged(pos);
+            if (pos != null) notifyItemChanged(pos, PAYLOAD_STATUS);
+        }
+    }
+
+    @Override
+    public void onBindViewHolder(@NonNull RecyclerView.ViewHolder holder, int position,
+                                 @NonNull List<Object> payloads) {
+        if (payloads.contains(PAYLOAD_STATUS) && holder instanceof MsgViewHolder) {
+            Object item = displayItems.get(position);
+            if (item instanceof Message) {
+                bindStatusAndSeen((MsgViewHolder) holder, (Message) item);
+                return;
+            }
+        }
+        super.onBindViewHolder(holder, position, payloads);
+    }
+
+    private void bindStatusAndSeen(MsgViewHolder h, Message msg) {
+        com.duoshield.app.util.MessageStatusHelper.bind(h.tickIcon, msg,
+            myUid != null ? myUid : "");
+        if (h.tvSeenAt != null) {
+            boolean isMine = myUid != null && myUid.equals(msg.getSender());
+            boolean isRead = "read".equals(msg.getStatus());
+            long readAt    = msg.getReadAt();
+            if (isMine && isRead && readAt > 0) {
+                String seenTime = com.duoshield.app.util.TimeFormatter.formatTimeOnly(readAt);
+                h.tvSeenAt.setText("Seen " + seenTime);
+                h.tvSeenAt.setVisibility(android.view.View.VISIBLE);
+            } else {
+                h.tvSeenAt.setVisibility(android.view.View.GONE);
+            }
         }
     }
 
@@ -1100,24 +1141,8 @@ public class MessageAdapter extends RecyclerView.Adapter<RecyclerView.ViewHolder
         h.timestampView.setTextSize(android.util.TypedValue.COMPLEX_UNIT_SP,
                 com.duoshield.app.util.ChatCustomizationHelper.getMetaFontSizeSp(bubblePrefs));
 
-        // ── Delivery ticks ──────────────────────────────────────────
-        com.duoshield.app.util.MessageStatusHelper.bind(h.tickIcon, msg,
-            myUid != null ? myUid : "");
-
-        // ── Seen-at label ────────────────────────────────────────────
-        // Show "Seen HH:mm" below the blue ticks for my outgoing messages only.
-        if (h.tvSeenAt != null) {
-            boolean isMine = myUid != null && myUid.equals(msg.getSender());
-            boolean isRead = "read".equals(msg.getStatus());
-            long readAt    = msg.getReadAt();
-            if (isMine && isRead && readAt > 0) {
-                String seenTime = com.duoshield.app.util.TimeFormatter.formatTimeOnly(readAt);
-                h.tvSeenAt.setText("Seen " + seenTime);
-                h.tvSeenAt.setVisibility(android.view.View.VISIBLE);
-            } else {
-                h.tvSeenAt.setVisibility(android.view.View.GONE);
-            }
-        }
+        // ── Delivery ticks & Seen-at label ──────────────────────────
+        bindStatusAndSeen(h, msg);
 
         // ── Reply-quote highlight flash ─────────────────────────────
         if (msg.getId() != null && msg.getId().equals(highlightedMsgId)) {

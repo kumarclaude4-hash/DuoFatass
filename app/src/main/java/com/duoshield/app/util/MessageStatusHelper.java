@@ -29,8 +29,9 @@ public class MessageStatusHelper {
             return;
         }
         tick.setVisibility(View.VISIBLE);
+        tick.setAlpha(1.0f);
         if ("read".equals(status)) {
-            // ✓✓ cyan — partner opened the chat and saw the message
+            // ✓✓ lavender — partner opened the chat and saw the message
             tick.setImageResource(R.drawable.ic_done_all);
             tick.setImageTintList(ColorStateList.valueOf(COLOR_READ));
         } else if ("delivered".equals(status) || msg.isDelivered()) {
@@ -41,8 +42,13 @@ public class MessageStatusHelper {
             // ! red — message failed to send
             tick.setImageResource(android.R.drawable.stat_notify_error);
             tick.setImageTintList(ColorStateList.valueOf(0xFFD96A7C));
+        } else if ("pending".equals(status)) {
+            // Clock icon — queued locally in outbox, not yet acknowledged by Firestore
+            tick.setImageResource(R.drawable.ic_timer);
+            tick.setImageTintList(ColorStateList.valueOf(COLOR_SENT));
+            tick.setAlpha(0.75f);
         } else {
-            // ✓ light grey — sent to Firestore, partner not yet received ("sent", "pending", null)
+            // ✓ light grey — sent to Firestore, partner not yet received ("sent", null)
             tick.setImageResource(R.drawable.ic_done);
             tick.setImageTintList(ColorStateList.valueOf(COLOR_SENT));
         }
