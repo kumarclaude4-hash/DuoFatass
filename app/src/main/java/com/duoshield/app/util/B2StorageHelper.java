@@ -1,6 +1,9 @@
 package com.duoshield.app.util;
 
 import android.content.Context;
+import android.net.ConnectivityManager;
+import android.net.Network;
+import android.net.NetworkCapabilities;
 import android.graphics.Bitmap;
 import android.media.MediaMetadataRetriever;
 import android.os.Handler;
@@ -822,6 +825,79 @@ public final class B2StorageHelper {
      */
     public static void loadMedia(String b2Path, String keyBase64, MediaCallback cb) {
         loadMedia(null, b2Path, keyBase64, cb);
+    }
+
+    /** Returns true when the active network is unmetered (e.g. Wi-Fi). */
+    public static boolean isUnmeteredNetwork(Context ctx) {
+        if (ctx == null) return false;
+        try {
+            ConnectivityManager cm = (ConnectivityManager)
+                    ctx.getApplicationContext().getSystemService(Context.CONNECTIVITY_SERVICE);
+            if (cm == null) return false;
+            Network active = cm.getActiveNetwork();
+            if (active == null) return false;
+            NetworkCapabilities caps = cm.getNetworkCapabilities(active);
+            return caps != null && caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED);
+        } catch (Exception ignored) {
+            return false;
+        }
+    }
+
+    /** Returns true when decrypted bytes for {@code b2Path} are already warm in {@link #MEDIA_CACHE}. */
+    public static boolean isMediaCached(String b2Path) {
+        return b2Path != null && !b2Path.isEmpty() && MEDIA_CACHE.get(b2Path) != null;
+    }
+
+    /**
+     * Silently prefetches and decrypts {@code b2Path} into the bounded in-memory
+     * {@link #MEDIA_CACHE} (zero plaintext written to disk). Shares {@link #IN_FLIGHT}
+     * deduplication with {@link #loadMedia} so any UI bubble binding while prefetch is
+     * running receives the result without issuing a duplicate network request.
+     *
+     * @return {@code true} if a new background prefetch was scheduled, {@code false} if
+     *         already cached, already in flight, or missing inputs.
+     */
+    public static boolean prefetchMediaIfEligible(Context ctx, String b2Path, String keyBase64) {
+        if (b2Path == null || b2Path.isEmpty() || keyBase64 == null || keyBase64.isEmpty()) {
+            return false;
+        }
+        if (MEDIA_CACHE.get(b2Path) != null) {
+            return false;
+        }
+        synchronized (IN_FLIGHT) {
+            if (IN_FLIGHT.containsKey(b2Path)) {
+                return false;
+            }
+            IN_FLIGHT.put(b2Path, new ArrayList<>());
+        }
+        MEDIA_POOL.execute(() -> {
+            byte[] plain = null;
+            Exception error = null;
+            try {
+                byte[] raw = downloadFile(b2Path);
+                plain = decryptAfterDownload(raw, keyBase64);
+                cachePut(b2Path, plain);
+            } catch (Exception e) {
+                Log.d(TAG, "prefetchMedia skipped: " + LogRedact.metadata(b2Path)
+                        + " (" + LogRedact.error(e) + ")");
+                error = e;
+            }
+            List<MediaCallback> waiters;
+            synchronized (IN_FLIGHT) {
+                waiters = IN_FLIGHT.remove(b2Path);
+            }
+            if (waiters == null || waiters.isEmpty()) return;
+            final byte[] finalPlain = plain;
+            final Exception finalError = error;
+            new Handler(Looper.getMainLooper()).post(() -> {
+                if (finalError != null) {
+                    for (MediaCallback c : waiters) c.onError(finalError);
+                } else {
+                    for (MediaCallback c : waiters) c.onLoaded(finalPlain);
+                }
+            });
+        });
+        return true;
     }
 
     /** Returns cached decrypted bytes for {@code b2Path}, or {@code null} if not cached. */
