@@ -49,8 +49,10 @@ public final class CallSignalingCrypto {
     public static final String ROLE_CALLER_ICE = "caller_ice";
     public static final String ROLE_CALLEE_ICE = "callee_ice";
 
+    public static final int MAX_WIRE_LENGTH = 64 * 1024;
     private static final int IV_LEN_BYTES = 12;
     private static final int GCM_TAG_BITS = 128;
+    private static final int GCM_TAG_BYTES = GCM_TAG_BITS / 8;
     private static final byte[] HKDF_INFO =
             "DuoShield-CallSdp-v1".getBytes(StandardCharsets.UTF_8);
     private static final SecureRandom RNG = new SecureRandom();
@@ -72,7 +74,11 @@ public final class CallSignalingCrypto {
             String callId) throws Exception {
         byte[] sharedSecret = Curve.calculateAgreement(
                 partnerIdentity.getPublicKey(), myIdentity.getPrivateKey());
-        return deriveSignalingKeyFromSharedSecret(sharedSecret, callId);
+        try {
+            return deriveSignalingKeyFromSharedSecret(sharedSecret, callId);
+        } finally {
+            java.util.Arrays.fill(sharedSecret, (byte) 0);
+        }
     }
 
     /** Deterministic HKDF-SHA256 derivation (exposed for plain-JVM unit tests). */
@@ -82,12 +88,15 @@ public final class CallSignalingCrypto {
         Mac extract = Mac.getInstance("HmacSHA256");
         extract.init(new SecretKeySpec(salt.length > 0 ? salt : new byte[32], "HmacSHA256"));
         byte[] prk = extract.doFinal(sharedSecret);
-
-        Mac expand = Mac.getInstance("HmacSHA256");
-        expand.init(new SecretKeySpec(prk, "HmacSHA256"));
-        expand.update(HKDF_INFO);
-        expand.update((byte) 0x01);
-        return expand.doFinal();
+        try {
+            Mac expand = Mac.getInstance("HmacSHA256");
+            expand.init(new SecretKeySpec(prk, "HmacSHA256"));
+            expand.update(HKDF_INFO);
+            expand.update((byte) 0x01);
+            return expand.doFinal();
+        } finally {
+            java.util.Arrays.fill(prk, (byte) 0);
+        }
     }
 
     public static String encrypt(
@@ -133,8 +142,11 @@ public final class CallSignalingCrypto {
         if (!isEncrypted(wireSdp)) {
             throw new IllegalArgumentException("Refusing unencrypted SDP payload");
         }
+        if (wireSdp.length() > MAX_WIRE_LENGTH) {
+            throw new IllegalArgumentException("Encrypted SDP payload is too large");
+        }
         byte[] combined = Base64.getDecoder().decode(wireSdp.substring(PREFIX.length()));
-        if (combined.length <= IV_LEN_BYTES) {
+        if (combined.length < IV_LEN_BYTES + GCM_TAG_BYTES) {
             throw new IllegalArgumentException("Truncated encrypted SDP payload");
         }
         byte[] iv = new byte[IV_LEN_BYTES];

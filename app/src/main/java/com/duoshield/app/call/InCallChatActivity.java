@@ -183,8 +183,14 @@ public class InCallChatActivity extends AppCompatActivity {
         InCallChatCrypto.resolveKeyAsync(this, partnerId, callId, new InCallChatCrypto.KeyCallback() {
             @Override
             public void onKeyReady(byte[] key) {
+                if (isFinishing() || isDestroyed()) {
+                    if (key != null) java.util.Arrays.fill(key, (byte) 0);
+                    return;
+                }
+                byte[] prev = callChatKey;
                 callChatKey = key;
-                if (lastSnapshots != null && !isFinishing() && !isDestroyed()) {
+                if (prev != null && prev != key) java.util.Arrays.fill(prev, (byte) 0);
+                if (lastSnapshots != null) {
                     renderSnapshots(lastSnapshots);
                 }
             }
@@ -387,6 +393,9 @@ public class InCallChatActivity extends AppCompatActivity {
         pipHandler.removeCallbacksAndMessages(null);
         retryHandler.removeCallbacksAndMessages(null);
         if (chatListener != null) { chatListener.remove(); chatListener = null; }
+        byte[] chatKey = callChatKey;
+        callChatKey = null;
+        if (chatKey != null) java.util.Arrays.fill(chatKey, (byte) 0);
 
         // Order matters: drop the sink from the (still live) track before releasing the
         // renderer, otherwise repeatedly opening and closing this screen leaks renderers and
