@@ -1612,10 +1612,65 @@ test('multipart upload: enforces uploader ownership (403), bare POST (405), and 
   const { uploadId } = await initResp.json();
   assert.equal(env.HOT_BUCKET.multipart.has(uploadId), true);
 
+  // Non-owner cannot abort an upload on an object owned by Alice.
+  const deniedAbort = await worker.fetch(new Request(`https://storage.test/${key}?uploadId=${encodeURIComponent(uploadId)}&abort=1`, {
+    method: 'POST',
+    headers: { Authorization: `Bearer ${bobTok}` },
+  }), env, ctx);
+  assert.equal(deniedAbort.status, 403);
+  assert.equal(env.HOT_BUCKET.multipart.has(uploadId), true);
+
   const abortResp = await worker.fetch(new Request(`https://storage.test/${key}?uploadId=${encodeURIComponent(uploadId)}&abort=1`, {
     method: 'POST',
     headers: { Authorization: `Bearer ${aliceTok}` },
   }), env, ctx);
   assert.equal(abortResp.status, 200);
   assert.equal(env.HOT_BUCKET.multipart.has(uploadId), false);
+});
+
+test('multipart upload: rejects duplicate partNumbers, oversized completion JSON, and empty part bodies', async () => {
+  const env = makeEnv();
+  const key = `media/${CHAT_ID}/strict-mpu.mp4`;
+  const writeTok = await mintToken('write', key, 'user-alice');
+
+  const initResp = await worker.fetch(new Request(`https://storage.test/${key}?uploads`, {
+    method: 'POST',
+    headers: { Authorization: `Bearer ${writeTok}` },
+  }), env, ctx);
+  assert.equal(initResp.status, 200);
+  const { uploadId } = await initResp.json();
+
+  // Empty part body without Content-Length must be rejected with 400.
+  const emptyPartResp = await worker.fetch(new Request(`https://storage.test/${key}?uploadId=${encodeURIComponent(uploadId)}&partNumber=1`, {
+    method: 'PUT',
+    headers: { Authorization: `Bearer ${writeTok}` },
+    body: new Uint8Array(0),
+  }), env, ctx);
+  assert.equal(emptyPartResp.status, 400);
+
+  // Upload valid part 1.
+  const p1Resp = await worker.fetch(new Request(`https://storage.test/${key}?uploadId=${encodeURIComponent(uploadId)}&partNumber=1`, {
+    method: 'PUT',
+    headers: { Authorization: `Bearer ${writeTok}` },
+    body: new Uint8Array([1, 2, 3]),
+  }), env, ctx);
+  assert.equal(p1Resp.status, 200);
+  const p1 = await p1Resp.json();
+
+  // Duplicate partNumber in completion body must be rejected with 400.
+  const dupResp = await worker.fetch(new Request(`https://storage.test/${key}?uploadId=${encodeURIComponent(uploadId)}`, {
+    method: 'POST',
+    headers: { Authorization: `Bearer ${writeTok}`, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ parts: [p1, p1] }),
+  }), env, ctx);
+  assert.equal(dupResp.status, 400);
+
+  // Oversized completion JSON (>128 KiB) must be rejected with 413.
+  const hugeBody = '{"parts":[{"partNumber":1,"etag":"' + 'a'.repeat(130 * 1024) + '"}]}';
+  const hugeResp = await worker.fetch(new Request(`https://storage.test/${key}?uploadId=${encodeURIComponent(uploadId)}`, {
+    method: 'POST',
+    headers: { Authorization: `Bearer ${writeTok}`, 'Content-Type': 'application/json' },
+    body: hugeBody,
+  }), env, ctx);
+  assert.equal(hugeResp.status, 413);
 });
