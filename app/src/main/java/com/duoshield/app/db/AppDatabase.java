@@ -74,11 +74,30 @@ public abstract class AppDatabase extends RoomDatabase {
                 try { if (instance != null) instance.close(); } catch (Exception ignored) {}
                 instance = null;
 
+                java.io.File dbFile = context.getDatabasePath("duoshield_db");
+
+                // Legacy v1.6 upgrade path: prior releases zeroed `passphrase` before
+                // SupportFactory opened SQLCipher, leaving existing encrypted databases
+                // keyed with all-zero bytes. Probe and rekey those databases in-place
+                // to the real Keystore-backed passphrase with zero data loss.
+                if (isNotADatabaseError(e) && dbFile != null && dbFile.isFile()
+                        && !isPlaintextSqliteFile(dbFile)) {
+                    byte[] rekeyTarget = DatabaseKeyProvider.getOrCreate(context);
+                    if (tryRekeyLegacyZeroPassphraseDb(dbFile, rekeyTarget)) {
+                        Log.w(TAG, "Rekeyed legacy v1.6 zero-key SQLCipher database to real passphrase.");
+                        SupportFactory rekeyedFactory = new SupportFactory(rekeyTarget);
+                        instance = buildDatabase(context.getApplicationContext(), rekeyedFactory);
+                        instance.getOpenHelper().getWritableDatabase();
+                        return instance;
+                    }
+                    java.util.Arrays.fill(rekeyTarget, (byte) 0);
+                }
+
                 // Only destroy the file for the one case this recovery exists for:
                 // a verified legacy *unencrypted* SQLite file that SQLCipher cannot open.
                 // Checking the 16-byte plaintext header prevents wiping an encrypted DB
                 // on wrong-passphrase or transient keystore faults (SEC-D02).
-                if (!isNotADatabaseError(e) || !isPlaintextSqliteFile(context.getDatabasePath("duoshield_db"))) {
+                if (!isNotADatabaseError(e) || !isPlaintextSqliteFile(dbFile)) {
                     Log.e(TAG, "Database open failed and is NOT a legacy-plaintext upgrade — preserving the existing file (" + com.duoshield.app.util.LogRedact.error(e) + ")");
                     throw new IllegalStateException("Unable to open encrypted database", e);
                 }
@@ -100,6 +119,39 @@ public abstract class AppDatabase extends RoomDatabase {
      * BUG-D01 upgrade is allowed to discard. SQLCipher reports this as
      * "file is not a database" / "file is encrypted or is not a database".
      */
+    /**
+     * Attempts to open a legacy v1.6 SQLCipher database that was encrypted with an all-zero
+     * passphrase (due to pre-v1.7 zeroing of {@code passphrase} before {@link SupportFactory}
+     * opened the file) and atomically rekeys it in-place to {@code newPassphrase}.
+     */
+    private static boolean tryRekeyLegacyZeroPassphraseDb(java.io.File dbFile, byte[] newPassphrase) {
+        if (dbFile == null || !dbFile.isFile() || newPassphrase == null || newPassphrase.length == 0) {
+            return false;
+        }
+        byte[] legacyZeroKey = new byte[newPassphrase.length];
+        SQLiteDatabase legacyDb = null;
+        try {
+            legacyDb = SQLiteDatabase.openOrCreateDatabase(dbFile, legacyZeroKey, null, null);
+            try (android.database.Cursor c = legacyDb.rawQuery(
+                    "SELECT count(*) FROM sqlite_master", null)) {
+                c.moveToFirst();
+            }
+            java.lang.reflect.Method rekeyMethod =
+                    SQLiteDatabase.class.getDeclaredMethod("rekey", byte[].class);
+            rekeyMethod.setAccessible(true);
+            rekeyMethod.invoke(legacyDb, new Object[] { newPassphrase.clone() });
+            return true;
+        } catch (Exception err) {
+            Log.w(TAG, "Legacy zero-key DB rekey probe did not match ("
+                    + com.duoshield.app.util.LogRedact.error(err) + ")");
+            return false;
+        } finally {
+            if (legacyDb != null) {
+                try { legacyDb.close(); } catch (Exception ignored) {}
+            }
+        }
+    }
+
     private static final byte[] SQLITE_PLAINTEXT_HEADER = "SQLite format 3\0".getBytes(java.nio.charset.StandardCharsets.US_ASCII);
 
     private static boolean isPlaintextSqliteFile(java.io.File dbFile) {
