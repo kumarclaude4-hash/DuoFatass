@@ -115,6 +115,7 @@ public class SplashActivity extends AppCompatActivity {
     }
 
     private void navigate() {
+        if (isFinishing() || isDestroyed()) return;
         // First launch ever: show the consolidated permissions screen before any
         // auth routing. It requests every essential runtime permission in one
         // batch, then hands off to MainActivity (the routing trampoline), which
