@@ -131,7 +131,7 @@ public abstract class AppDatabase extends RoomDatabase {
         byte[] legacyZeroKey = new byte[newPassphrase.length];
         SQLiteDatabase legacyDb = null;
         try {
-            legacyDb = SQLiteDatabase.openOrCreateDatabase(dbFile, legacyZeroKey, null, null);
+            legacyDb = SQLiteDatabase.openOrCreateDatabase(dbFile.getAbsolutePath(), legacyZeroKey, null);
             try (android.database.Cursor c = legacyDb.rawQuery(
                     "SELECT count(*) FROM sqlite_master", null)) {
                 c.moveToFirst();
