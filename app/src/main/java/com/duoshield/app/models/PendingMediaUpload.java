@@ -2,6 +2,7 @@ package com.duoshield.app.models;
 
 import androidx.annotation.NonNull;
 import androidx.room.Entity;
+import androidx.room.Index;
 import androidx.room.PrimaryKey;
 
 /**
@@ -15,7 +16,7 @@ import androidx.room.PrimaryKey;
  * {@link #mediaKey} and {@link #caption} are protected at rest and Signal-sealed before
  * any Firestore write occurs.
  */
-@Entity(tableName = "pending_media_uploads")
+@Entity(tableName = "pending_media_uploads", indices = {@Index(value = "nextAttemptAt")})
 public class PendingMediaUpload {
     @PrimaryKey
     @NonNull

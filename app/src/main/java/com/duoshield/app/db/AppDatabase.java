@@ -500,6 +500,12 @@ public abstract class AppDatabase extends RoomDatabase {
 
     static final Migration MIGRATION_30_31 = new Migration(30, 31) {
         @Override public void migrate(SupportSQLiteDatabase db) {
+            // Fresh v1.6 (version 30) installs created messages.caption as nullable TEXT
+            // (notNull=false), while v1.7+ declares @NonNull caption (notNull=true).
+            // Rebuild messages in-place when caption is nullable so Room validateMigration()
+            // succeeds on every v1.6 -> v1.7+ upgrade without losing any messages.
+            ensureMessagesCaptionNotNull(db);
+
             db.execSQL("CREATE TABLE IF NOT EXISTS pending_media_uploads (" +
                     "id TEXT NOT NULL PRIMARY KEY, conversationId TEXT, partnerUid TEXT, " +
                     "senderUid TEXT, mediaType TEXT, mimeType TEXT, objectKey TEXT, " +
@@ -511,6 +517,65 @@ public abstract class AppDatabase extends RoomDatabase {
                     "ON pending_media_uploads (nextAttemptAt)");
         }
     };
+
+    private static void ensureMessagesCaptionNotNull(SupportSQLiteDatabase db) {
+        boolean captionNullable = false;
+        try (android.database.Cursor c = db.query("PRAGMA table_info(messages)")) {
+            int nameIdx = c.getColumnIndex("name");
+            int notNullIdx = c.getColumnIndex("notnull");
+            while (c.moveToNext()) {
+                if (nameIdx >= 0 && "caption".equals(c.getString(nameIdx))) {
+                    captionNullable = (notNullIdx >= 0 && c.getInt(notNullIdx) == 0);
+                    break;
+                }
+            }
+        }
+        if (!captionNullable) return;
+
+        db.execSQL("UPDATE messages SET caption = '' WHERE caption IS NULL");
+        db.execSQL("CREATE TABLE messages_v31_tmp ("
+                + "id TEXT NOT NULL PRIMARY KEY, "
+                + "conversationId TEXT, "
+                + "sender TEXT, "
+                + "text TEXT, "
+                + "timestamp INTEGER NOT NULL, "
+                + "isEncrypted INTEGER NOT NULL, "
+                + "mediaUrl TEXT, "
+                + "mediaType TEXT, "
+                + "delivered INTEGER NOT NULL, "
+                + "seen INTEGER NOT NULL, "
+                + "replyToId TEXT, "
+                + "replyPreview TEXT, "
+                + "expiresAt INTEGER NOT NULL, "
+                + "reaction TEXT, "
+                + "edited INTEGER NOT NULL, "
+                + "starred INTEGER NOT NULL, "
+                + "status TEXT, "
+                + "sigType INTEGER NOT NULL DEFAULT 0, "
+                + "mediaKey TEXT, "
+                + "isDeleted INTEGER NOT NULL DEFAULT 0, "
+                + "forwarded INTEGER NOT NULL DEFAULT 0, "
+                + "caption TEXT NOT NULL DEFAULT '', "
+                + "media_items TEXT, "
+                + "thumb TEXT, "
+                + "chunked INTEGER NOT NULL DEFAULT 0, "
+                + "durationMs INTEGER NOT NULL DEFAULT 0, "
+                + "amplitudes TEXT, "
+                + "reactions TEXT)");
+        db.execSQL("INSERT INTO messages_v31_tmp ("
+                + "id, conversationId, sender, text, timestamp, isEncrypted, mediaUrl, mediaType, "
+                + "delivered, seen, replyToId, replyPreview, expiresAt, reaction, edited, starred, "
+                + "status, sigType, mediaKey, isDeleted, forwarded, caption, media_items, thumb, "
+                + "chunked, durationMs, amplitudes, reactions) "
+                + "SELECT "
+                + "id, conversationId, sender, text, timestamp, isEncrypted, mediaUrl, mediaType, "
+                + "delivered, seen, replyToId, replyPreview, expiresAt, reaction, edited, starred, "
+                + "status, sigType, mediaKey, isDeleted, forwarded, COALESCE(caption, ''), media_items, thumb, "
+                + "chunked, durationMs, amplitudes, reactions FROM messages");
+        db.execSQL("DROP TABLE messages");
+        db.execSQL("ALTER TABLE messages_v31_tmp RENAME TO messages");
+        createSearchTriggers(db);
+    }
 
     static final Migration MIGRATION_29_30 = new Migration(29, 30) {
         @Override public void migrate(SupportSQLiteDatabase db) {

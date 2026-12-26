@@ -7,6 +7,11 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ## [Unreleased]
 
+## [1.7.2] - 2026-12-26
+
+### Fixed (Room v30 → v35 Upgrade Migration)
+- **Fixed Room `validateMigration()` crash when upgrading from v1.6 (`version = 30`) to v1.7+ (`version = 35`)**: rebuilt `messages` in `MIGRATION_30_31` when `caption` is nullable (as created by fresh v1.6 installs) to match `@NonNull caption TEXT NOT NULL DEFAULT ''`, declared `indices = {@Index(value = "nextAttemptAt")}` on `PendingMediaUpload` to match `MIGRATION_30_31`'s index, and added a full real-v30-to-v35 SQLCipher upgrade test on the CI Android Emulator.
+
 ## [1.7.1] - 2026-12-26
 
 ### Fixed (Upgrade Startup Crash)
