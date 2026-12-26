@@ -7,6 +7,11 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ## [Unreleased]
 
+## [1.7.1] - 2026-12-26
+
+### Fixed (Upgrade Startup Crash)
+- **Seamless in-place rekeying of legacy v1.6 SQLCipher databases (`AppDatabase`)**: v1.6 zeroed the passphrase array before `SupportFactory` opened SQLCipher, leaving existing installs encrypted with all-zero bytes; when v1.7 stopped premature zeroing, upgrading over v1.6 failed to open the existing database and crashed on launch. `AppDatabase.getInstance()` now detects legacy zero-key databases, atomically rekeys them in-place to the real Keystore-backed passphrase with zero data loss, and is verified on the Android Emulator via `AppLaunchAndDbUpgradeInstrumentedTest`.
+
 ## [1.7] - 2026-12-25
 
 ### Fixed (Delivery & Read Ticks)
